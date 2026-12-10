@@ -89,6 +89,25 @@ class OpenCodeDesktopTests(unittest.TestCase):
         with patch.object(BackgroundService, "get", side_effect=[models, {"data": {"code": "different"}}]):
             self.assertFalse(self.adapter.ready(self.service, profile))
 
+    def test_waits_while_a_fresh_backend_lists_no_models(self):
+        # OpenCode 2.4+ answers /api/model with an empty list until its plugins finish loading.
+        profile = Profile("IQ2_XS", CONTEXT)
+        self.adapter.sync(profile)
+        models = {"data": [{"providerID": "strata", "id": MODEL, "limit": {"context": CONTEXT},
+                            "capabilities": {"input": ["text"]}}]}
+        bundle = (self.adapter.plugin / "gui-experimental.cjs").read_bytes().decode("utf-8")
+        with patch("controller.find_desktop", return_value=self.desktop):
+            controller = Controller(self.root)
+        with patch.object(controller, "desktop_processes", return_value=[object()]), \
+                patch("controller.background_service", return_value=self.service), \
+                patch.object(BackgroundService, "get",
+                             side_effect=[{"data": []}, {"data": []}, models, {"data": {"code": bundle}}]), \
+                patch("controller.time.sleep") as sleep:
+            self.assertEqual(controller.wait_v2(self.adapter, profile)["message"],
+                             "模型已就绪，OpenCode 与图表插件已加载。")
+        self.assertEqual(sleep.call_count, 2)
+        self.assertTrue(self.adapter.owns(self.service))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "families": [
+    {
+      "key": "qwen4-35b-a3b",
+      "title": "Qwen4-35B-A3B",
+      "tag": {"zh": "新 · MoE 35B / 激活 3B", "en": "New · MoE 35B / 3B active"},
+      "description": {
+        "zh": "Strata .strata 量化包，专家常驻内存、热专家上卡。需要 Strata 0.2.26 或更新版本。",
+        "en": "Strata .strata packs with hot experts on the GPU and the rest in RAM. Needs Strata 0.2.26 or later."
+      },
+      "strata_family": "qwen4-35b-a3b",
+      "model_prefix": "qwen4-35b-a3b-",
+      "preset_prefix": "qwen4",
+      "min_strata": "0.2.26",
+      "vision": "none",
+      "contexts": [8192, 32768, 65536, 131072, 262144, 524288],
+      "default_context": 131072,
+      "builds": [
+        {"name": "Compact", "arg": "compact", "download_gb": 11.49, "quality": "89.3%",
+         "note": {"zh": "12 GB 显卡可全部上卡", "en": "Fits fully on a 12 GB card"}},
+        {"name": "Balanced", "arg": "balanced", "download_gb": 22.64, "quality": "96.8%", "recommended": true,
+         "note": {"zh": "推荐 · 质量与速度平衡", "en": "Recommended · balanced quality and speed"}},
+        {"name": "Ultra", "arg": "ultra", "download_gb": 28.08, "quality": "97.6%",
+         "note": {"zh": "最接近原始模型", "en": "Closest to the original model"}}
+      ],
+      "launch_extra": ["--parallel", "1", "--tune", "skip"],
+      "warnings": [
+        {"min_context": 524288,
+         "text": {"zh": "512K 上下文会显著增加 KV 缓存和内存压力，建议先用 128K 验证。",
+                  "en": "512K context adds a lot of KV cache and memory pressure. Validate with 128K first."}}
+      ]
+    },
+    {
+      "key": "qwen3.8-flash-next",
+      "title": "Qwen3.8 Flash Next",
+      "tag": {"zh": "双卡 GGUF", "en": "Dual-GPU GGUF"},
+      "description": {
+        "zh": "原有的双卡 IQ2_XS / IQ3_XXS 部署，可选 CPU 图片输入。",
+        "en": "The existing dual-GPU IQ2_XS / IQ3_XXS deployment with optional CPU image input."
+      },
+      "strata_family": "qwen",
+      "model_prefix": "qwen3.8-flash-next-",
+      "preset_prefix": "qwen",
+      "vision": "cpu",
+      "vision_note": {"zh": "首次启用可能需要下载约 0.9 GB 的视觉编码器。",
+                      "en": "The first use may download a vision encoder of about 0.9 GB."},
+      "contexts": [32768, 65536, 131072, 262144],
+      "default_context": 262144,
+      "builds": [
+        {"name": "IQ2_XS", "arg": "iq2_xs", "default_context": 262144,
+         "note": {"zh": "长上下文首选", "en": "Best for long context"}},
+        {"name": "IQ3_XXS", "arg": "iq3_xxs", "download_gb": 75.8, "default_context": 65536,
+         "note": {"zh": "质量更高，内存占用更大", "en": "Higher quality, more memory"}}
+      ],
+      "legacy_presets": {"IQ2_XS@262144": "qwen-dual12g-256k"},
+      "launch_extra": ["--split-engine", "off", "--parallel", "1", "--kv", "int8", "--drafting", "off", "--tune", "skip"],
+      "warnings": [
+        {"build": "IQ3_XXS", "min_context": 262144,
+         "text": {"zh": "IQ3_XXS / 256K 会逼近 64GB 内存上限，建议先通过 64K 或 128K 验证。",
+                  "en": "IQ3_XXS / 256K approaches the 64 GB memory limit. Validate with 64K or 128K first."}}
+      ]
+    }
+  ]
+}

@@ -2,9 +2,9 @@
 
 [简体中文](docs/README.zh-CN.md) · [Windows downloads](https://github.com/uyujkk/LocalModelDesk/releases/latest) · [License](LICENSE)
 
-Local Model Desk is a Windows launcher for dual-GPU Qwen3.8-Flash-Next on Strata. It starts and unloads models, keeps the selected OpenCode model and context in sync, embeds Strata telemetry, and provides per-card NVIDIA power controls.
+Local Model Desk is a Windows launcher for local models on Strata: Qwen4-35B-A3B, Qwen3.8-Flash-Next and any model family you add to its catalog. It starts and unloads models on one or two GPUs, keeps the selected OpenCode model and context in sync, embeds Strata telemetry, and provides per-card NVIDIA power controls.
 
-![Local Model Desk workbench with IQ3_XXS, 128K context, and CPU image input](docs/workbench.png)
+![Local Model Desk workbench with Qwen4-35B-A3B Balanced and a 128K context](docs/workbench.png)
 
 *Workbench shown with a simulated local service.*
 
@@ -12,9 +12,33 @@ Local Model Desk is a Windows launcher for dual-GPU Qwen3.8-Flash-Next on Strata
 
 1. Use the Windows x64 portable ZIP for this build and check it against the accompanying SHA-256 file. GitHub's **Source code** links contain repository snapshots.
 2. Extract the entire archive and run `LocalModelDesk.exe`. Keep its `_internal` directory alongside the executable. The ZIP includes the launcher's runtime, source, and documentation.
-3. In **Settings**, select the existing Strata deployment root. The launcher targets `terminal/0.1.57/bin/strata.cmd` and the model data folder `models/`. It finds OpenCode Desktop in the deployment or in the Windows installation. Enter the exact executable in Settings to override discovery. Strata, OpenCode, drivers and model weights are installed separately.
-4. Choose IQ2_XS or IQ3_XXS and a 32K–256K context. **Check download** previews downloads and resource guidance. **Start model and open OpenCode** starts the local service and backs up the OpenCode configuration before updating it. GPU 0 is the main card and GPU 1 is the helper.
+3. In **Settings**, select the existing Strata deployment root. The launcher uses the newest `terminal/<version>/bin/strata.cmd` (or the CLI you set in Settings) and the model data folder `models/`. It finds OpenCode Desktop in the deployment or in the Windows installation. Enter the exact executable in Settings to override discovery. Strata, OpenCode, drivers and model weights are installed separately.
+4. On **Home**, pick a model, a build and a context. **Check download** previews downloads and resource guidance. **Start model and open OpenCode** starts the local service and backs up the OpenCode configuration before updating it. With two NVIDIA GPUs, GPU 0 is the main card and GPU 1 the helper; **Settings → GPU mode** switches between Auto, Dual GPU and Single GPU.
 5. To upgrade, close the old launcher and extract the new ZIP into a separate folder. Local Model Desk keeps its preferences in `%LOCALAPPDATA%\QwenDesk\Python\settings.json`. Save the interface language in **Settings** and reopen the app to apply it.
+
+## Models and the catalog
+
+| Model | Builds | Contexts | Images | Strata |
+|---|---|---|---|---|
+| Qwen4-35B-A3B | Compact 11.49 GB · **Balanced 22.64 GB** · Ultra 28.08 GB | 8K–512K (default 128K) | Not yet on the Windows engine | 0.2.26 or later |
+| Qwen3.8-Flash-Next | IQ2_XS · IQ3_XXS | 32K–256K | CPU vision encoder | current deployments |
+
+The **Models** page lists the catalog. The built-in entries live in `assets/models.json`. To add a model, or to change a built-in one, click **Edit custom catalog**: it opens `%LOCALAPPDATA%\QwenDesk\Python\models.json`, where each family entry replaces a built-in one with the same `key`. Click **Reload** afterwards.
+
+```json
+{
+  "families": [
+    {
+      "key": "my-model", "title": "My Model", "strata_family": "my-family",
+      "model_prefix": "my-model-", "contexts": [32768, 65536], "default_context": 65536,
+      "builds": [{"name": "Q4", "arg": "q4", "download_gb": 18.2, "recommended": true}],
+      "launch_extra": ["--parallel", "1"], "vision": "none"
+    }
+  ]
+}
+```
+
+The served model ID is `model_prefix` plus the build's `arg` (`my-model-q4`), and it must match what Strata reports at `/health`. Values are limited to letters, digits and `._=-`. A Strata service whose model is not in the catalog is shown as **Outside catalog**; the desk never stops or replaces it.
 
 ## OpenCode Desktop 2
 
@@ -49,6 +73,12 @@ The **Monitor** page shows prompt progress, output rate, GPU usage, and recent r
 
 ## Screenshots
 
+### Model catalog
+
+Built-in and custom models, their builds, served model IDs and contexts.
+
+![Models page listing Qwen4-35B-A3B and Qwen3.8-Flash-Next](docs/models.png)
+
 ### Embedded Strata monitor
 
 Prompt progress, recent requests, and dual-GPU telemetry. The readings shown are simulated.
@@ -65,7 +95,7 @@ Per-card power draw, allowed limits, and restore controls. The readings shown ar
 
 Strata installation path, appearance, and interface language.
 
-![Settings page in dark mode](docs/settings.png)
+![Settings page in light mode](docs/settings.png)
 
 ## Build and test from source
 

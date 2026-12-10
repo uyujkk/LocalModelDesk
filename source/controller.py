@@ -22,31 +22,55 @@ from typing import Callable
 
 import psutil
 
+from catalog import Family, catalog, context_name
+
+LEGACY_FAMILY = "qwen3.8-flash-next"
 MODEL = "qwen3.8-flash-next-iq2_xs"
 PRESET = "qwen-dual12g-256k"
 CONTEXT = 262144
 DUAL_GPU_ROLES = "0=main,1=helper"
+DUAL_TAG = "dual12g"
+SINGLE_TAG = "single"
+
 
 @dataclass(frozen=True)
 class Profile:
+    """One launchable configuration: model family, build (quant/pack), context and image input."""
     quant: str
     context: int
     images: bool = False
+    family: str = LEGACY_FAMILY
+
+    @property
+    def spec(self) -> Family:
+        found = catalog().get(self.family)
+        if found is None:
+            raise ControlError(tr('模型目录中没有 {0}，请检查 models.json。', self.family))
+        return found
 
     @property
     def model(self):
-        return f"qwen3.8-flash-next-{self.quant.lower()}"
+        return self.spec.model_id(self.quant)
+
+    @property
+    def title(self):
+        return f"{self.spec.title} {self.quant}"
 
     @property
     def context_name(self):
-        return f"{self.context // 1024}K"
+        return context_name(self.context)
+
+    def preset_for(self, dual: bool = True) -> str:
+        spec = self.spec
+        if dual and (legacy := spec.legacy_preset(self.quant, self.context)):
+            return legacy
+        build = spec.build(self.quant)
+        slug = (build.arg if build else self.quant.lower()).replace("_", "")
+        return f"{spec.preset_prefix}-{slug}-{DUAL_TAG if dual else SINGLE_TAG}-{self.context_name.lower()}"
 
     @property
     def preset(self):
-        if self.quant == "IQ2_XS" and self.context == CONTEXT:
-            return PRESET
-        quant = self.quant.lower().replace("_", "")
-        return f"qwen-{quant}-dual12g-{self.context_name.lower()}"
+        return self.preset_for(True)
 
     @property
     def output(self):
@@ -60,19 +84,54 @@ class Profile:
     def reserved(self):
         return self.context // 16
 
-    def launch_args(self, data_dir: Path):
-        if self == DEFAULT_PROFILE:
-            return ["launch", "--preset", self.preset, "--vision", "off"]
-        return ["launch", "--family", "qwen", "--model", self.quant.lower(),
-                "--context", self.context_name.lower(), "--gpu-roles", DUAL_GPU_ROLES,
-                "--split-engine", "off", "--parallel", "1", "--kv", "int8",
-                "--vision", "cpu" if self.images else "off", "--drafting", "off", "--tune", "skip", "--access", "local",
-                "--port", "8080", "--data-dir", str(data_dir), "--save-preset", self.preset]
+    def launch_args(self, data_dir: Path, dual: bool = True):
+        spec = self.spec
+        if dual and not self.images and spec.legacy_preset(self.quant, self.context):
+            return ["launch", "--preset", self.preset_for(dual), "--vision", "off"]
+        build = spec.build(self.quant)
+        args = ["launch", "--family", spec.strata_family, "--model", build.arg if build else self.quant.lower(),
+                "--context", self.context_name.lower()]
+        if dual:
+            args += ["--gpu-roles", DUAL_GPU_ROLES]
+        args += list(spec.launch_extra)
+        args += ["--vision", spec.vision if self.images and spec.supports_images else "off",
+                 "--access", "local", "--port", "8080", "--data-dir", str(data_dir),
+                 "--save-preset", self.preset_for(dual)]
+        return args
 
 
-QUANTS = ("IQ2_XS", "IQ3_XXS")
-CONTEXTS = (32768, 65536, 131072, 262144)
+def _legacy():
+    spec = catalog().get(LEGACY_FAMILY)
+    return spec
+
+
+QUANTS = tuple(build.name for build in _legacy().builds) if _legacy() else ("IQ2_XS", "IQ3_XXS")
+CONTEXTS = _legacy().contexts if _legacy() else (32768, 65536, 131072, 262144)
 DEFAULT_PROFILE = Profile("IQ2_XS", CONTEXT)
+
+
+def strata_version(path: Path) -> tuple[int, ...]:
+    try:
+        return tuple(int(part) for part in path.name.split("."))
+    except ValueError:
+        return ()
+
+
+def find_cli(root: Path, override: Path | None = None) -> Path | None:
+    """The configured strata.cmd, else the newest terminal/<version>/bin/strata.cmd in the deployment."""
+    if override is not None:
+        return override if override.is_file() else None
+    terminal = Path(root) / "terminal"
+    try:
+        versions = sorted((item for item in terminal.iterdir() if item.is_dir() and strata_version(item)),
+                          key=strata_version, reverse=True)
+    except OSError:
+        return None
+    for folder in versions:
+        cli = folder / "bin" / "strata.cmd"
+        if cli.is_file():
+            return cli
+    return None
 
 
 class ControlError(RuntimeError):
@@ -91,14 +150,26 @@ def matches(health: dict | None, profile=DEFAULT_PROFILE) -> bool:
 
 
 def running_profile(health):
-    if not health:
+    """The catalog profile the service runs, or None (offline, or a model this catalog does not know)."""
+    if not health or health.get("service") != "strata":
         return None
-    for quant in QUANTS:
-        for context in CONTEXTS:
-            profile = Profile(quant, context, health.get("images") is True)
-            if matches(health, profile):
-                return profile
-    return None
+    found = catalog().find_model(str(health.get("model", "")))
+    context = health.get("max_context")
+    if not found or type(context) is not int:
+        return None
+    family, build = found
+    profile = Profile(build.name, context, health.get("images") is True, family.key)
+    return profile if matches(health, profile) else None
+
+
+def external_model(health) -> dict | None:
+    """A Strata service whose model is outside the catalog: shown, never stopped or replaced."""
+    if not health or running_profile(health) is not None:
+        return None
+    context = health.get("max_context")
+    return {"model": str(health.get("model") or "?")[:80],
+            "context": context if type(context) is int else None,
+            "loaded": loaded(health), "images": health.get("images") is True}
 
 
 def loaded(health: dict | None) -> bool:
@@ -111,11 +182,12 @@ def sync_config(path: Path, profile=DEFAULT_PROFILE, *, apply=True) -> bool:
     config = json.loads(original)
     try:
         models = config["provider"]["strata"]["models"]
-        template = models.get(profile.model) or models.get(MODEL)
+        template = models.get(profile.model) or models.get(MODEL) or next(
+            (value for value in models.values() if isinstance(value, dict)), None)
         if not isinstance(template, dict):
             raise KeyError(profile.model)
     except (KeyError, TypeError) as exc:
-        raise ControlError(tr('OpenCode 没有配置当前 Qwen 模型，请检查安装位置。')) from exc
+        raise ControlError(tr('OpenCode 没有配置任何 Strata 模型，请检查安装位置。')) from exc
     before = json.dumps(config, sort_keys=True, ensure_ascii=False)
     selected = f"strata/{profile.model}"
     previous_id = str(config.get("model", "")).removeprefix("strata/")
@@ -123,7 +195,7 @@ def sync_config(path: Path, profile=DEFAULT_PROFILE, *, apply=True) -> bool:
     profile_changed = config.get("model") != selected or previous_context != profile.context
     if profile.model not in models:
         models[profile.model] = deepcopy(template)
-        models[profile.model]["name"] = f"Qwen3.8-Flash-Next {profile.quant} via Strata"
+        models[profile.model]["name"] = f"{profile.title} via Strata"
     model = models[profile.model]
     model.setdefault("limit", {}).update(context=profile.context, input=profile.input, output=profile.output)
     modalities = model.get("modalities", {})
@@ -181,8 +253,11 @@ def command_line(script: Path, args: list[str]) -> str:
 
 class Controller:
     def __init__(self, root: Path, emit: Callable[[str], None] = lambda _: None,
-                 url: str = "http://127.0.0.1:8080", desktop_exe: Path | None = None):
+                 url: str = "http://127.0.0.1:8080", desktop_exe: Path | None = None,
+                 dual: bool = True, cli: Path | None = None):
         self.root = Path(root)
+        self.dual = dual
+        self.cli_override = cli
         self.emit = emit
         self.url = url.rstrip("/")
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -229,20 +304,26 @@ class Controller:
                 continue
         return found
 
+    @property
+    def cli(self) -> Path | None:
+        return find_cli(self.root, self.cli_override)
+
     def status(self) -> dict:
         free = shutil.disk_usage(self.root).free if self.root.is_dir() else None
-        return {"health": self.health(), "desktop_count": len(self.desktop_processes()), "free_bytes": free}
+        cli = self.cli
+        return {"health": self.health(), "desktop_count": len(self.desktop_processes()), "free_bytes": free,
+                "strata_version": cli.parent.parent.name if cli else None}
 
     def plan(self, profile):
         free = shutil.disk_usage(self.root).free / 1024 ** 3
         self.emit(tr('磁盘剩余空间 {0} GiB。', format(free, '.1f')))
-        self.run_cli([*profile.launch_args(self.root / "models"), "--plan"])
+        self.run_cli([*profile.launch_args(self.root / "models", self.dual), "--plan"])
         return {"message": tr('预检完成。请核对日志中的待下载容量和内存提示。')}
 
     def run_cli(self, args: list[str], *, timeout=900) -> None:
-        cli = self.root / "terminal" / "0.1.57" / "bin" / "strata.cmd"
-        if not cli.is_file():
-            raise ControlError(tr('找不到 Strata：{0}', cli))
+        cli = self.cli
+        if cli is None:
+            raise ControlError(tr('找不到 Strata：{0}', self.cli_override or self.root / "terminal" / "<版本>" / "bin" / "strata.cmd"))
         env = os.environ.copy()
         env.update(STRATA_DATA_DIR=str(self.root),
                    STRATA_COMPONENTS_DIR=str(self.root / "components"),
@@ -281,11 +362,11 @@ class Controller:
             raise ControlError(tr('当前运行的预设已改变，请刷新状态后再切换。'))
         if active is None:
             return {"message": tr('Strata 当前未连接。')}
-        self.emit(tr('正在停止 Qwen 服务；模型文件会保留。'))
-        self.run_cli(["launch", "--stop", "--preset", active.preset])
+        self.emit(tr('正在停止 {0} 服务；模型文件会保留。', active.title))
+        self.run_cli(["launch", "--stop", "--preset", active.preset_for(self.dual)])
         for _ in range(30):
             if self.health() is None:
-                return {"message": tr('Qwen 服务已停止，模型文件保留。')}
+                return {"message": tr('模型服务已停止，模型文件保留。')}
             time.sleep(1)
         raise ControlError(tr('停止命令结束，但服务仍在响应。请检查引擎日志。'))
 
@@ -324,8 +405,9 @@ class Controller:
         if not ready:
             if health is not None:
                 self.stop(expected=active)
-            self.emit(tr('正在启动双卡 Qwen {0} / {1}。首次启动可能需要下载模型。', profile.quant, profile.context_name))
-            self.run_cli([*profile.launch_args(self.root / "models"), "--yes", "--no-tui"], timeout=None)
+            self.emit(tr('正在启动{0} {1} / {2}。首次启动可能需要下载模型。', tr('双卡') if self.dual else tr('单卡'),
+                         profile.title, profile.context_name))
+            self.run_cli([*profile.launch_args(self.root / "models", self.dual), "--yes", "--no-tui"], timeout=None)
             deadline = time.monotonic() + 600
             while True:
                 health = self.health()
@@ -353,7 +435,7 @@ class Controller:
                          creationflags=subprocess.CREATE_NO_WINDOW)
         for _ in range(30):
             if self.desktop_processes():
-                return {"message": tr('Qwen 已就绪，OpenCode 已启动。')}
+                return {"message": tr('模型已就绪，OpenCode 已启动。')}
             time.sleep(0.5)
         raise ControlError(tr('模型已就绪，但 15 秒内未检测到 OpenCode 进程。请检查桌面启动器。'))
 
@@ -363,7 +445,7 @@ class Controller:
             if self.desktop_processes() and (service := background_service()) and desktop.ready(service, profile):
                 desktop.remember(service)
                 self.emit(tr("OpenCode 已确认当前 Strata 模型和 strata-charts 图表插件。"))
-                return {"message": tr("Qwen 已就绪，OpenCode 与图表插件已加载。")}
+                return {"message": tr("模型已就绪，OpenCode 与图表插件已加载。")}
             time.sleep(0.5)
         raise ControlError(tr("模型已就绪，但 OpenCode 未确认模型或图表插件。请检查桌面窗口和后台服务。"))
 

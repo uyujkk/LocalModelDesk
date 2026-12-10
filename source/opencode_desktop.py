@@ -226,7 +226,7 @@ class OpenCodeV2:
         models = strata.setdefault("models", {})
         model = models.setdefault(profile.model, {})
         previous_limit = model.get("limit", {}).get("context")
-        model.setdefault("name", f"Qwen3.8-Flash-Next {profile.quant} via Strata")
+        model.setdefault("name", f"{profile.title} via Strata")
         capabilities = model.setdefault("capabilities", {})
         capabilities.update(tools=True, input=["text", "image"] if profile.images else ["text"])
         capabilities.setdefault("output", ["text"])

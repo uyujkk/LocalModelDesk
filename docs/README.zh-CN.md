@@ -2,9 +2,9 @@
 
 [English documentation](../README.md) · [Windows 下载](https://github.com/uyujkk/LocalModelDesk/releases/latest) · [许可证](../LICENSE)
 
-Local Model Desk 是 Windows 上的本地模型启动器。它管理 Strata 上的双卡 Qwen3.8-Flash-Next，打开 OpenCode，同步模型、上下文和图片输入能力。模型监控与 NVIDIA 功耗设置都在应用内完成。
+Local Model Desk 是 Windows 上的本地模型启动器。它管理 Strata 上的 Qwen4-35B-A3B、Qwen3.8-Flash-Next 以及模型目录中自行添加的任意模型，支持单卡和双卡，打开 OpenCode，并同步模型、上下文和图片输入能力。模型监控与 NVIDIA 功耗设置都在应用内完成。
 
-![工作台显示 IQ3_XXS、128K 上下文和 CPU 图片输入](workbench.png)
+![工作台显示 Qwen4-35B-A3B Balanced 与 128K 上下文](workbench.png)
 
 *截图中的模型服务状态为模拟数据。*
 
@@ -12,14 +12,14 @@ Local Model Desk 是 Windows 上的本地模型启动器。它管理 Strata 上�
 
 1. 使用本次构建提供的 Windows x64 便携 ZIP，并核对随包的 SHA-256 文件。GitHub 的 **Source code** 是源码快照。
 2. 完整解压到独立目录。打开 `LocalModelDesk.exe`，保留同目录的 `_internal`。便携包自带应用的 Python 和 Qt 运行依赖。
-3. 进入 **设置 → Strata 安装位置**，选择已有部署根目录并保存。OpenCode Desktop 程序留空时自动查找已有安装。找不到或选错时，在同一页选择实际的 `OpenCode.exe`。
-4. 在 **工作台** 选择量化和上下文，点 **下载预检**。确认磁盘空间和待下载量后，点 **启动模型并打开 OpenCode**。
+3. 进入 **设置 → Strata 部署**，选择已有部署根目录并保存。启动器自动使用 `terminal/<版本>/bin/strata.cmd` 中最新的版本，也可以手动指定。OpenCode Desktop 程序留空时自动查找已有安装。找不到或选错时，在同一页选择实际的 `OpenCode.exe`。
+4. 在 **工作台** 选择模型、版本和上下文，点 **下载预检**。双卡时 0 号为主卡、1 号为辅助卡，可在 **设置 → 显卡模式** 切换自动 / 双卡 / 单卡。确认磁盘空间和待下载量后，点 **启动模型并打开 OpenCode**。
 
 完整便携包包含启动器、依赖、启动器源码和说明。Strata、OpenCode、NVIDIA 驱动和模型权重由各自的安装来源提供。初次部署请先安装 [Strata Terminal](https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md) 和 [OpenCode](https://opencode.ai/docs/)。目前启动器对接下面的便携部署结构。
 
 ```text
 <部署根目录>/
-├── terminal/0.1.57/bin/strata.cmd
+├── terminal/<版本>/bin/strata.cmd      # 自动选择最新版本
 ├── components/
 ├── offline-feed/                        # 使用本地更新源时
 ├── models/                              # Strata 模型数据目录
@@ -31,6 +31,15 @@ Local Model Desk 是 Windows 上的本地模型启动器。它管理 Strata 上�
 ```
 
 启动器连接本机 `http://127.0.0.1:8080`。常规升级只需退出旧版，再解压并打开新版。应用沿用 `%LOCALAPPDATA%\QwenDesk\Python\settings.json`，可在设置里保存中文、英文或跟随系统，重新打开后生效。
+
+### 模型与模型目录
+
+| 模型 | 版本 | 上下文 | 图片 | Strata |
+|---|---|---|---|---|
+| Qwen4-35B-A3B | Compact 11.49 GB · **Balanced 22.64 GB** · Ultra 28.08 GB | 8K–512K（默认 128K） | Windows 引擎暂不支持 | 0.2.26 或更新 |
+| Qwen3.8-Flash-Next | IQ2_XS · IQ3_XXS | 32K–256K | CPU 视觉编码器 | 现有部署 |
+
+**模型库** 页面列出全部模型。内置条目在 `assets/models.json`。点 **编辑自定义目录** 会打开 `%LOCALAPPDATA%\QwenDesk\Python\models.json`，在 `families` 中新增模型，或用相同 `key` 覆盖内置条目，保存后点 **重新加载**。字段格式参见英文 README 的示例。服务报告的模型 ID 须等于 `model_prefix` 加版本的 `arg`。不在目录中的 Strata 服务显示为 **目录外模型**，工作台不会停止或替换它。
 
 ### 使用 OpenCode Desktop 2
 
@@ -94,6 +103,12 @@ Invoke-RestMethod 'http://127.0.0.1:8080/health' |
 
 ## 界面截图
 
+### 模型库
+
+内置与自定义模型、各版本、服务模型 ID 与可选上下文。
+
+![模型库页面](models.png)
+
 ### 内嵌 Strata 监控
 
 显示提示词读取进度、最近请求和双卡运行状态。截图中的读数为模拟数据。
@@ -110,7 +125,7 @@ Invoke-RestMethod 'http://127.0.0.1:8080/health' |
 
 Strata 部署目录、主题和界面语言。
 
-![深色主题设置页](settings.png)
+![浅色主题设置页](settings.png)
 
 ## 从源码运行与构建
 

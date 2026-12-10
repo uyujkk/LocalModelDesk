@@ -5,7 +5,7 @@ import time
 
 from PySide6.QtCore import QThread, QRect
 
-from app import Window, Task
+from app import HOME, LIBRARY, LOGS, MONITOR, SETTINGS, Window, Task
 from controller import MODEL, CONTEXT
 
 
@@ -16,7 +16,7 @@ def run(app, output: Path) -> int:
     window.show()
     app.processEvents()
     window.grab().save(str(output / "QwenDesk-light.png"))
-    assert window.model_badge.text() == "未连接"
+    assert "未连接" in window.model_badge.text()
     window.set_busy(True)
     assert not window.root.isEnabled() and not window.start_button.isEnabled()
     window.set_busy(False)
@@ -46,23 +46,48 @@ def run(app, output: Path) -> int:
     window.theme.setCurrentIndex(window.theme.findData("dark"))
     app.processEvents()
     window.grab().save(str(output / "QwenDesk-dark.png"))
+    window.family_pick.setCurrentData("qwen4-35b-a3b")
+    qwen4 = window.selected_profile()
+    assert (qwen4.family, qwen4.quant, qwen4.context, qwen4.images) == ("qwen4-35b-a3b", "Balanced", 131072, False)
+    assert not window.images_pick.isEnabled()
+    assert "切换" in window.start_button.text() and "22.64 GB" in window.download_tile.value.text()
+    window.context_pick.setCurrentData(524288)
+    assert "512K" in window.model_hint.text()
+    window.context_pick.setCurrentData(131072)
+    window.render_status({"health": {"service": "strata", "model": "qwen4-35b-a3b-balanced",
+        "max_context": 131072, "loaded": True}, "desktop_count": 1, "strata_version": "0.2.29", "free_bytes": 512 * 1024 ** 3})
+    assert "Qwen4-35B-A3B Balanced / 128K" in window.active_model.text() and "已就绪" in window.model_badge.text()
+    assert "复用" in window.model_hint.text() and "0.2.29" in window.engine_tile.value.text()
+    app.processEvents()
+    window.grab().save(str(output / "LocalModelDesk-qwen4-dark.png"))
+    window.render_status({"health": {"service": "strata", "model": "mystery-70b", "max_context": 32768,
+        "loaded": True}, "desktop_count": 0})
+    assert "目录外" in window.model_badge.text() and "mystery-70b" in window.active_model.text()
+    window.navigate(LIBRARY)
+    app.processEvents()
+    window.grab().save(str(output / "LocalModelDesk-library-dark.png"))
+    window.navigate(HOME)
+    window.family_pick.setCurrentData("qwen3.8-flash-next")
+    window.quant.setCurrentText("IQ3_XXS")
+    window.context_pick.setCurrentData(262144)
+    window.images_pick.setChecked(True)
     window.theme.setCurrentIndex(window.theme.findData("light"))
     window.resize(980, 720)
     app.processEvents()
     window.grab().save(str(output / "QwenDesk-small.png"))
     for item in [window.start_button, window.close_button, window.unload_button, window.all_button]:
         assert item.width() >= item.fontMetrics().horizontalAdvance(item.text()) + 16 and item.height() >= 38
-    window.navigate(3)
+    window.navigate(SETTINGS)
     app.processEvents()
     window.grab().save(str(output / "QwenDesk-settings.png"))
-    window.navigate(2)
+    window.navigate(LOGS)
     window.log("测试日志：中文输出和操作信息正常显示。")
     app.processEvents()
     window.grab().save(str(output / "QwenDesk-logs.png"))
     from monitor_fixture import sample
     from monitor_ui import overview_model
     window.resize(1250, 900)
-    window.navigate(1)
+    window.navigate(MONITOR)
     fixture = sample()
     fixture["live"].update(state="reading", prompt_read=50471, prompt_total=56834, prompt_tokens=56834,
                            generated=0, prefill_tok_s_mean=802.7)
@@ -162,7 +187,7 @@ def run(app, output: Path) -> int:
     assert english.power_refresh.text() == "Refresh readings"
     app.processEvents()
     english.grab().save(str(output / "LocalModelDesk-power-en.png"))
-    english.navigate(3)
+    english.navigate(SETTINGS)
     app.processEvents()
     english.grab().save(str(output / "LocalModelDesk-settings-en.png"))
     english.close()

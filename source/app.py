@@ -1,4 +1,4 @@
-"""Local Model Desk 0.9.2 — Python / PySide6 desktop shell."""
+"""Local Model Desk 1.0 — Python / PySide6 desktop shell."""
 from __future__ import annotations
 
 from i18n import set_language, tr
@@ -16,34 +16,23 @@ from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, QLocale, Sig
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap, QPalette
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFrame,
-    QHBoxLayout, QLabel, QLineEdit, QMainWindow, QPlainTextEdit, QProgressBar,
-    QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
+    QApplication, QBoxLayout, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
+    QLineEdit, QMainWindow, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QStackedWidget,
+    QVBoxLayout, QWidget,
 )
 
+import catalog as model_catalog
+from catalog import context_name, localized
 from gpu_power import query_gpus, set_power_limit, watts_value
-from controller import Controller, CONTEXTS, DEFAULT_PROFILE, QUANTS, Profile, running_profile, loaded
+from controller import Controller, DEFAULT_PROFILE, Profile, external_model, running_profile, loaded
+from ui.theme import DARK, LIGHT, stylesheet, symbol
+from ui.widgets import (BudgetBar, Card, Choice, Gauge, Hint, Pill, StatTile, Switch, Toast, button, divider,
+                        label, repolish)
 
-VERSION = "0.9.2"
+VERSION = "1.0.0"
 APP_NAME = "Local Model Desk"
 ASSETS = Path(__file__).resolve().parent / "assets"
-
-
-def symbol(name: str, color: str = "#65758b", size: int = 20) -> QIcon:
-    glyphs = {"home": "\ue80f", "logs": "\ue9d9", "settings": "\ue713", "refresh": "\ue72c",
-              "play": "\ue768", "power": "\ue7e8", "code": "\ue943", "chip": "\ue950",
-              "close": "\ue711", "folder": "\ue8b7", "copy": "\ue8c8", "save": "\ue74e"}
-    pixmap = QPixmap(size * 2, size * 2)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    font = QFont("Segoe MDL2 Assets")
-    font.setPixelSize(int(size * 1.5))
-    painter.setFont(font)
-    painter.setPen(QColor(color))
-    painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, glyphs[name])
-    painter.end()
-    return QIcon(pixmap)
+HOME, LIBRARY, MONITOR, POWER, LOGS, SETTINGS = range(6)
 
 
 def make_app_icon() -> QIcon:
@@ -87,29 +76,8 @@ class Task(QRunnable):
             self.signals.error.emit(str(exc))
 
 
-def label(text: str, name: str = "", wrap: bool = False) -> QLabel:
-    item = QLabel(text)
-    if name:
-        item.setObjectName(name)
-    item.setWordWrap(wrap)
-    return item
-
-
-def button(text: str, kind: str = "secondary") -> QPushButton:
-    item = QPushButton(text)
-    item.setProperty("kind", kind)
-    item.setCursor(Qt.CursorShape.PointingHandCursor)
-    item.setMinimumHeight(38)
-    return item
-
-
-class Card(QFrame):
-    def __init__(self):
-        super().__init__()
-        self.setObjectName("card")
-        self.box = QVBoxLayout(self)
-        self.box.setContentsMargins(23, 22, 23, 22)
-        self.box.setSpacing(16)
+def tokens(value: int) -> str:
+    return context_name(value)
 
 
 class Window(QMainWindow):
@@ -122,30 +90,43 @@ class Window(QMainWindow):
         if language == "system":
             language = "zh" if QLocale.system().name().startswith("zh") else "en"
         set_language(language)
+        self.catalog = model_catalog.use_catalog(None if test else self.user_catalog)
         self.follow_running = "profile" not in self.settings
         self.last_status = {}
         self.busy = False
         self.checking = False
         self.power_busy = False
+        self.gpu_count = None
         self.dark = False
+        self.colors = LIGHT
+        self.rail_compact = False
         self.tasks: set[Task] = set()
         self.pool = QThreadPool(self)
         self.last_message = tr('就绪。选择启动，开始本地工作。')
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(make_app_icon())
-        self.resize(1100, 810)
+        self.resize(1240, 840)
         self.setMinimumSize(980, 720)
         self.build_ui()
+        self.toast = Toast(self.centralWidget())
         self.apply_theme()
         QApplication.styleHints().colorSchemeChanged.connect(lambda _: self.apply_theme())
         self.timer = QTimer(self)
         self.timer.setInterval(8000)
         self.timer.timeout.connect(self.refresh)
         self.log(tr('Local Model Desk {0} 已就绪。', VERSION))
+        for problem in self.catalog.problems:
+            self.log(tr('自定义模型目录未加载：{0}', problem))
         self.render_status({"health": None, "desktop_count": 0})
         if not test:
             self.timer.start()
             QTimer.singleShot(150, self.refresh)
+            QTimer.singleShot(400, self.detect_gpus)
+
+    # ── settings ─────────────────────────────────────────────────────────
+    @property
+    def user_catalog(self) -> Path:
+        return self.state_dir / "models.json"
 
     def read_settings(self):
         try:
@@ -158,15 +139,31 @@ class Window(QMainWindow):
 
     def save_settings(self):
         self.settings.update(root=self.root.text().strip(), theme=self.theme.currentData(),
-                             opencode_exe=self.opencode_exe.text().strip())
+                             opencode_exe=self.opencode_exe.text().strip(),
+                             strata_cli=self.strata_cli.text().strip(), gpu_mode=self.gpu_mode.currentData())
         profile = self.selected_profile()
-        self.settings["profile"] = {"quant": profile.quant, "context": profile.context, "images": profile.images}
+        self.settings["profile"] = {"family": profile.family, "quant": profile.quant,
+                                    "context": profile.context, "images": profile.images}
         try:
             self.state_dir.mkdir(parents=True, exist_ok=True)
             (self.state_dir / "settings.json").write_text(json.dumps(self.settings, ensure_ascii=False, indent=2), encoding="utf-8")
         except OSError as exc:
             self.log(tr('设置未能保存：{0}', exc))
 
+    def saved_profile(self) -> Profile:
+        saved = self.settings.get("profile")
+        saved = saved if isinstance(saved, dict) else {}
+        family = self.catalog.get(saved.get("family") or "qwen3.8-flash-next") if saved else None
+        if family and family.build(str(saved.get("quant"))) and saved.get("context") in family.contexts:
+            images = saved.get("images") is True and family.supports_images
+            return Profile(saved["quant"], saved["context"], images, family.key)
+        if self.test:
+            return DEFAULT_PROFILE
+        first = self.catalog.first()
+        build = first.default_build().name
+        return Profile(build, first.context_for(build), False, first.key)
+
+    # ── shell ────────────────────────────────────────────────────────────
     def build_ui(self):
         shell = QWidget()
         shell.setObjectName("shell")
@@ -174,56 +171,123 @@ class Window(QMainWindow):
         layout = QHBoxLayout(shell)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        self.sidebar = QFrame()
-        self.sidebar.setObjectName("sidebar")
-        self.sidebar.setFixedWidth(188)
-        rail = QVBoxLayout(self.sidebar)
-        rail.setContentsMargins(14, 27, 14, 20)
-        brand = QHBoxLayout()
-        image = QLabel()
-        image.setPixmap(make_app_icon().pixmap(34, 34))
-        brand.addWidget(image)
-        brand.addWidget(label("Local Model\nDesk", "brand"))
-        brand.addStretch()
-        rail.addLayout(brand)
-        rail.addSpacing(35)
-        rail.addWidget(label(tr('工作空间'), "railCaption"))
-        rail.addSpacing(8)
-        self.nav = []
-        for title, glyph in [(tr('工作台'), "home"), (tr('监控仪表盘'), "logs"), (tr('运行日志'), "logs"), (tr('设置'), "settings"), (tr('显卡功耗'), "chip")]:
-            item = button(title, "nav")
-            item.setMinimumHeight(44)
-            item.setProperty("glyph", glyph)
-            index = len(self.nav)
-            item.clicked.connect(lambda checked=False, i=index: self.navigate(i))
-            self.nav.append(item)
-            rail.addWidget(item)
-        rail.addStretch()
-        self.rail_state = label(tr('●  本地服务未连接'), "railStatus", True)
-        rail.addWidget(self.rail_state)
-        rail.addSpacing(12)
-        rail.addWidget(label(tr('Local Model Desk {0}\n本地模型控制台', VERSION), "railCaption"))
+        self.make_rail()
         layout.addWidget(self.sidebar)
         self.stack = QStackedWidget()
         layout.addWidget(self.stack, 1)
         self.make_dashboard()
+        self.make_library()
         from monitor_ui import MonitorPage
         self.monitor = MonitorPage(self.monitor_submit, self.test)
+        self.monitor.setContentsMargins(14, 10, 14, 6)
         self.stack.addWidget(self.monitor)
+        self.make_power_page()
         self.make_logs()
         self.make_settings()
-        self.make_power_page()
-        self.navigate(0)
+        self.navigate(HOME)
 
-    def page(self):
+    def make_rail(self):
+        self.sidebar = QFrame()
+        self.sidebar.setObjectName("rail")
+        self.sidebar.setFixedWidth(232)
+        rail = QVBoxLayout(self.sidebar)
+        rail.setContentsMargins(12, 18, 12, 16)
+        rail.setSpacing(2)
+        brand = QHBoxLayout()
+        brand.setContentsMargins(6, 0, 0, 0)
+        brand.setSpacing(10)
+        self.brand_icon = QLabel()
+        self.brand_icon.setPixmap(make_app_icon().pixmap(30, 30))
+        brand.addWidget(self.brand_icon)
+        words = QVBoxLayout()
+        words.setSpacing(0)
+        self.brand_title = label("Local Model Desk", "brand")
+        self.brand_sub = label(tr('本地模型控制台'), "brandSub")
+        words.addWidget(self.brand_title)
+        words.addWidget(self.brand_sub)
+        brand.addLayout(words, 1)
+        rail.addLayout(brand)
+        rail.addSpacing(10)
+        self.collapse_button = button(tr('收起侧栏'), "nav", 36)
+        self.collapse_button.setToolTip(tr('收起或展开侧栏'))
+        self.collapse_button.setAccessibleName(tr('收起或展开侧栏'))
+        self.collapse_button.clicked.connect(lambda: self.set_rail_compact(not self.rail_compact, manual=True))
+        rail.addWidget(self.collapse_button)
+        rail.addSpacing(6)
+        self.nav = []
+        self.rail_captions = []
+        groups = [(tr('工作空间'), [(tr('工作台'), "home", HOME), (tr('模型库'), "library", LIBRARY),
+                                  (tr('监控仪表盘'), "monitor", MONITOR)]),
+                  (tr('系统'), [(tr('显卡功耗'), "power", POWER), (tr('运行日志'), "logs", LOGS),
+                              (tr('设置'), "settings", SETTINGS)])]
+        self.nav_by_page = {}
+        for caption, items in groups:
+            heading = label(caption.upper() if caption.isascii() else caption, "railCaption")
+            self.rail_captions.append(heading)
+            rail.addSpacing(8)
+            rail.addWidget(heading)
+            rail.addSpacing(4)
+            for title, glyph, page in items:
+                item = button(title, "nav", 40)
+                item.setCheckable(True)
+                item.setProperty("glyph", glyph)
+                item.setProperty("title", title)
+                item.setToolTip(title)
+                item.setAccessibleName(title)
+                item.clicked.connect(lambda checked=False, p=page: self.navigate(p))
+                self.nav.append(item)
+                self.nav_by_page[page] = item
+                rail.addWidget(item)
+        rail.addStretch()
+        self.rail_status = QFrame()
+        self.rail_status.setObjectName("railStatus")
+        status = QVBoxLayout(self.rail_status)
+        status.setContentsMargins(12, 10, 12, 10)
+        status.setSpacing(3)
+        self.rail_state = label(tr('●  本地服务未连接'), "cardSubtitle", True)
+        self.rail_model = label("—", "subtle", False, plain=True)
+        self.rail_model.setMinimumWidth(1)
+        status.addWidget(self.rail_state)
+        status.addWidget(self.rail_model)
+        rail.addWidget(self.rail_status)
+        rail.addSpacing(8)
+        self.rail_version = label(f"v{VERSION}", "subtle")
+        self.rail_version.setContentsMargins(8, 0, 0, 0)
+        rail.addWidget(self.rail_version)
+
+    def set_rail_compact(self, compact: bool, manual: bool = False):
+        if manual:
+            self.settings["rail_compact"] = compact
+        if compact == self.rail_compact and not manual:
+            return
+        self.rail_compact = compact
+        self.sidebar.setFixedWidth(64 if compact else 232)
+        for widget in [self.brand_title, self.brand_sub, self.rail_status, self.rail_version, *self.rail_captions]:
+            widget.setVisible(not compact)
+        for item in self.nav:
+            item.setText("" if compact else item.property("title"))
+        self.collapse_button.setText("" if compact else tr('收起侧栏'))
+
+    def page(self, title: str, subtitle: str = "", trailing: list[QWidget] | None = None):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         content = QWidget()
         content.setObjectName("page")
         box = QVBoxLayout(content)
-        box.setContentsMargins(30, 27, 30, 22)
-        box.setSpacing(18)
+        box.setContentsMargins(32, 26, 32, 20)
+        box.setSpacing(16)
+        header = QHBoxLayout()
+        header.setSpacing(10)
+        words = QVBoxLayout()
+        words.setSpacing(4)
+        words.addWidget(label(title, "pageTitle"))
+        if subtitle:
+            words.addWidget(label(subtitle, "pageSubtitle", True))
+        header.addLayout(words, 1)
+        for widget in trailing or []:
+            header.addWidget(widget, 0, Qt.AlignmentFlag.AlignTop)
+        box.addLayout(header)
         scroll.setWidget(content)
         self.stack.addWidget(scroll)
         return content, box
@@ -241,238 +305,401 @@ class Window(QMainWindow):
         task.signals.error.connect(failed)
         self.pool.start(task)
 
+    # ── workbench ────────────────────────────────────────────────────────
     def make_dashboard(self):
-        _, box = self.page()
-        header = QHBoxLayout()
-        head = QVBoxLayout()
-        head.setSpacing(6)
-        head.addWidget(label(tr('本地工作台'), "pageTitle"))
-        head.addWidget(label(tr('模型、代码助手与运行状态，一处管理。'), "muted"))
-        header.addLayout(head)
-        header.addStretch()
+        self.status_pill = Pill(tr('未连接'), "neutral")
         self.refresh_button = button(tr('刷新'), "subtle")
         self.refresh_button.clicked.connect(self.refresh)
-        header.addWidget(self.refresh_button, 0, Qt.AlignmentFlag.AlignTop)
-        box.addLayout(header)
+        _, box = self.page(tr('本地工作台'), tr('选择模型与上下文，一键启动本地服务并接入 OpenCode。'),
+                           [self.status_pill, self.refresh_button])
+        self.columns = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.columns.setSpacing(16)
 
-        model = Card()
-        model.setObjectName("modelCard")
-        model.box.setContentsMargins(25, 25, 25, 24)
-        row = QHBoxLayout()
-        self.model_icon = label("", "iconTile")
-        self.model_icon.setFixedSize(48, 48)
-        row.addWidget(self.model_icon)
-        names = QVBoxLayout()
-        names.setSpacing(4)
-        names.addWidget(label("Qwen Flash Next", "modelTitle"))
-        self.active_model = label(tr('当前服务未连接'), "muted", True)
-        self.active_model.setTextFormat(Qt.TextFormat.PlainText)
-        names.addWidget(self.active_model)
-        row.addLayout(names)
-        row.addStretch()
-        self.model_badge = label(tr('未连接'), "badge")
-        self.model_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        row.addWidget(self.model_badge, 0, Qt.AlignmentFlag.AlignTop)
-        model.box.addLayout(row)
-        options = QHBoxLayout()
-        self.quant = QComboBox()
-        self.quant.addItems(QUANTS)
+        config = Card("card", (22, 20, 22, 22), 10)
+        config.header(tr('模型配置'), tr('模型目录驱动，新增模型只需编辑 models.json。'))
+        config.box.addSpacing(2)
+        config.box.addWidget(label(tr('模型'), "sectionTitle"))
+        self.family_pick = Choice("tile", columns=2)
+        config.box.addWidget(self.family_pick)
+        self.family_note = label("", "muted", True)
+        config.box.addWidget(self.family_note)
+        config.box.addSpacing(6)
+        self.build_caption = label(tr('版本'), "sectionTitle")
+        config.box.addWidget(self.build_caption)
+        self.quant = Choice("tile", columns=3)
         self.quant.setAccessibleName(tr('模型量化'))
-        self.context_pick = QComboBox()
-        for value in CONTEXTS:
-            self.context_pick.addItem(f"{value // 1024}K", value)
+        config.box.addWidget(self.quant)
+        config.box.addSpacing(6)
+        config.box.addWidget(label(tr('上下文'), "sectionTitle"))
+        self.context_pick = Choice("segment")
         self.context_pick.setAccessibleName(tr('上下文长度'))
-        options.addWidget(label(tr('量化'), "muted"))
-        options.addWidget(self.quant, 1)
-        options.addWidget(label(tr('上下文'), "muted"))
-        options.addWidget(self.context_pick, 1)
-        model.box.addLayout(options)
-        self.images_pick = QCheckBox(tr("启用图片输入（CPU）"))
-        self.images_pick.setToolTip(tr("首次启用可能需要下载约 0.9 GB 的视觉编码器。"))
-        model.box.addWidget(self.images_pick)
-        saved = self.settings.get("profile")
-        saved = saved if isinstance(saved, dict) else {}
-        quant, context = saved.get("quant"), saved.get("context")
-        profile = Profile(quant, context, saved.get("images") is True) if quant in QUANTS and context in CONTEXTS else DEFAULT_PROFILE
-        self.apply_profile(profile)
-        self.quant.currentIndexChanged.connect(self.quant_changed)
-        self.context_pick.currentIndexChanged.connect(self.profile_changed)
-        self.images_pick.toggled.connect(self.profile_changed)
-        model.box.addSpacing(7)
-        stats = QHBoxLayout()
-        self.context_label = label(tr('上下文预设'), "muted")
-        self.context_value = label("256K", "statValue")
-        for heading, value in [(self.context_label, self.context_value),
-                               (label(tr('磁盘剩余'), "muted"), self.make_disk_label()),
-                               (label(tr('OpenCode 压缩阈值'), "muted"), self.make_threshold_label())]:
-            cell = QVBoxLayout()
-            cell.setSpacing(7)
-            cell.addWidget(heading)
-            cell.addWidget(value)
-            stats.addLayout(cell, 1)
-        model.box.addLayout(stats)
-        line = QFrame()
-        line.setObjectName("divider")
-        line.setFixedHeight(1)
-        model.box.addWidget(line)
-        actions = QHBoxLayout()
-        self.start_button = button(tr('启动模型并打开 OpenCode'), "primary")
-        self.start_button.setMinimumHeight(44)
+        config.box.addWidget(self.context_pick)
+        config.box.addSpacing(6)
+        images_row = QHBoxLayout()
+        self.images_pick = Switch(tr("启用图片输入"))
+        images_row.addWidget(self.images_pick)
+        images_row.addStretch()
+        config.box.addLayout(images_row)
+        self.images_note = label("", "subtle", True)
+        config.box.addWidget(self.images_note)
+        config.box.addStretch()
+        self.columns.addWidget(config, 3)
+
+        summary = Card("hero", (22, 20, 22, 22), 12)
+        summary.header(tr('启动预览'))
+        self.model_badge = Pill(tr('未连接'), "neutral")
+        badge_row = QHBoxLayout()
+        badge_row.addWidget(self.model_badge)
+        badge_row.addStretch()
+        summary.box.addLayout(badge_row)
+        self.active_model = label(tr('当前服务未连接'), "muted", True, plain=True)
+        summary.box.addWidget(self.active_model)
+        summary.box.addWidget(divider())
+        self.selection_title = label("—", "cardSubtitle", True, plain=True)
+        summary.box.addWidget(self.selection_title)
+        self.context_value = label("—", "heroValue", plain=True)
+        self.context_label = label(tr('所选上下文'), "statCaption")
+        summary.box.addWidget(self.context_label)
+        summary.box.addWidget(self.context_value)
+        self.budget = BudgetBar()
+        summary.box.addWidget(self.budget)
+        self.budget_legend = label("", "subtle", True)
+        self.budget_legend.setTextFormat(Qt.TextFormat.RichText)
+        summary.box.addWidget(self.budget_legend)
+        grid = QGridLayout()
+        grid.setSpacing(10)
+        self.threshold_tile = StatTile(tr('OpenCode 压缩阈值'))
+        self.disk_tile = StatTile(tr('磁盘剩余'))
+        self.download_tile = StatTile(tr('下载体积'))
+        self.engine_tile = StatTile(tr('Strata / 显卡'))
+        self.threshold_value, self.disk_value = self.threshold_tile.value, self.disk_tile.value
+        for index, tile in enumerate([self.threshold_tile, self.disk_tile, self.download_tile, self.engine_tile]):
+            grid.addWidget(tile, index // 2, index % 2)
+        summary.box.addLayout(grid)
+        self.model_hint = Hint(tr('模型已卸载时会自动重新加载，不需要再次下载。'))
+        summary.box.addWidget(self.model_hint)
+        summary.box.addStretch()
+        self.start_button = button(tr('启动模型并打开 OpenCode'), "primary", 46)
         self.start_button.clicked.connect(self.start)
-        actions.addWidget(self.start_button)
-        self.plan_button = button(tr('下载预检'))
+        summary.box.addWidget(self.start_button)
+        self.plan_button = button(tr('下载预检'), "secondary", 40)
         self.plan_button.clicked.connect(lambda: self.operation("plan"))
-        actions.addWidget(self.plan_button)
-        actions.addStretch()
-        model.box.addLayout(actions)
-        self.model_hint = label(tr('模型已卸载时会自动重新加载，不需要再次下载。'), "muted", True)
-        model.box.addWidget(self.model_hint)
-        box.addWidget(model)
+        summary.box.addWidget(self.plan_button)
+        self.summary_card = summary
+        self.columns.addWidget(summary, 2)
+        box.addLayout(self.columns)
 
         row = QHBoxLayout()
         row.setSpacing(16)
         desktop = Card()
-        desktop.box.addWidget(label(tr('代码助手'), "eyebrow"))
-        desktop.box.addWidget(label("OpenCode Desktop", "cardTitle"))
+        desktop.header("OpenCode Desktop")
         self.desktop_status = label(tr('未运行'), "muted", True)
         desktop.box.addWidget(self.desktop_status)
-        desktop.box.addStretch()
         self.close_button = button(tr('关闭 OpenCode'))
         self.close_button.clicked.connect(lambda: self.close_desktop(False))
         desktop.box.addWidget(self.close_button, 0, Qt.AlignmentFlag.AlignLeft)
         row.addWidget(desktop, 1)
         memory = Card()
-        memory.box.addWidget(label(tr('模型资源'), "eyebrow"))
-        memory.box.addWidget(label(tr('用完即可释放'), "cardTitle"))
+        memory.header(tr('模型服务'))
         memory.box.addWidget(label(tr('停止模型服务，保留磁盘上的模型文件。'), "muted", True))
-        memory.box.addStretch()
         self.unload_button = button(tr('卸载模型'))
         self.unload_button.clicked.connect(self.unload)
         memory.box.addWidget(self.unload_button, 0, Qt.AlignmentFlag.AlignLeft)
         row.addWidget(memory, 1)
-        box.addLayout(row)
-
-        footer = Card()
-        footer.box.setContentsMargins(19, 15, 19, 15)
-        flow = QHBoxLayout()
-        words = QVBoxLayout()
-        words.addWidget(label(tr('结束本次工作'), "cardSubtitle"))
-        words.addWidget(label(tr('先退出代码助手，再卸载模型。'), "muted"))
-        flow.addLayout(words, 1)
-        self.all_button = button(tr('全部关闭'))
+        finish = Card()
+        finish.header(tr('结束本次工作'))
+        finish.box.addWidget(label(tr('先退出代码助手，再卸载模型。'), "muted", True))
+        self.all_button = button(tr('全部关闭'), "danger")
         self.all_button.clicked.connect(self.close_all)
-        flow.addWidget(self.all_button)
-        footer.box.addLayout(flow)
-        box.addWidget(footer)
+        finish.box.addWidget(self.all_button, 0, Qt.AlignmentFlag.AlignLeft)
+        row.addWidget(finish, 1)
+        box.addLayout(row)
         box.addStretch()
         self.progress = QProgressBar()
         self.progress.setRange(0, 0)
         self.progress.setTextVisible(False)
-        self.progress.setFixedHeight(3)
+        self.progress.setFixedHeight(4)
         self.progress.hide()
         box.addWidget(self.progress)
         status_line = QHBoxLayout()
-        self.notice = label(self.last_message, "muted", True)
+        self.notice = label(self.last_message, "muted", True, plain=True)
         status_line.addWidget(self.notice, 1)
-        details = button(tr('查看日志'), "link")
-        details.clicked.connect(lambda: self.navigate(2))
+        details = button(tr('查看日志'), "link", 28)
+        details.clicked.connect(lambda: self.navigate(LOGS))
         status_line.addWidget(details)
         box.addLayout(status_line)
 
+        self.fill_families()
+        self.apply_profile(self.saved_profile())
+        self.family_pick.changed.connect(self.family_changed)
+        self.quant.changed.connect(lambda _: self.quant_changed())
+        self.context_pick.changed.connect(lambda _: self.profile_changed())
+        self.images_pick.toggled.connect(self.profile_changed)
+
+    def fill_families(self):
+        self.family_pick.blockSignals(True)
+        self.family_pick.set_items([{"text": family.title, "data": family.key, "meta": localized(family.tag)}
+                                    for family in self.catalog.families])
+        self.family_pick.blockSignals(False)
+
+    def fill_family_options(self, family):
+        def meta(build):
+            parts = []
+            if build.download_gb:
+                parts.append(f"{build.download_gb:g} GB")
+            if build.quality:
+                parts.append(tr('一致率 {0}', build.quality))
+            return " · ".join(parts)
+        for widget in (self.quant, self.context_pick):
+            widget.blockSignals(True)
+        self.quant.set_items([{"text": build.name, "data": build.name, "meta": meta(build),
+                               "note": build.note_text, "badge": tr('推荐') if build.recommended else ""}
+                              for build in family.builds])
+        self.context_pick.set_items([{"text": tokens(value), "data": value} for value in family.contexts])
+        for widget in (self.quant, self.context_pick):
+            widget.blockSignals(False)
+        self.family_note.setText(localized(family.description))
+        self.images_pick.setEnabled(family.supports_images and not self.busy)
+        self.images_note.setText(localized(family.vision_note) if family.supports_images
+                                 else tr('此模型在当前 Strata 引擎上暂不支持图片输入。'))
+
+    def current_family(self):
+        return self.catalog.get(self.family_pick.currentData()) or self.catalog.first()
+
+    def selected_profile(self):
+        family = self.current_family()
+        build = self.quant.currentData() or family.default_build().name
+        context = self.context_pick.currentData() or family.context_for(build)
+        return Profile(build, context, self.images_pick.isChecked() and family.supports_images, family.key)
+
+    def apply_profile(self, profile):
+        family = self.catalog.get(profile.family) or self.catalog.first()
+        for widget in (self.family_pick, self.quant, self.context_pick, self.images_pick):
+            widget.blockSignals(True)
+        self.family_pick.setCurrentData(family.key)
+        self.fill_family_options(family)
+        for widget in (self.quant, self.context_pick):
+            widget.blockSignals(True)
+        self.quant.setCurrentData(profile.quant if family.build(profile.quant) else family.default_build().name)
+        context = profile.context if profile.context in family.contexts else family.context_for(self.quant.currentData())
+        self.context_pick.setCurrentData(context)
+        self.images_pick.setChecked(profile.images and family.supports_images)
+        for widget in (self.family_pick, self.quant, self.context_pick, self.images_pick):
+            widget.blockSignals(False)
+
+    def family_changed(self, key):
+        family = self.catalog.get(key)
+        if family is None:
+            return
+        build = family.default_build().name
+        self.apply_profile(Profile(build, family.context_for(build), self.images_pick.isChecked(), family.key))
+        self.profile_changed()
+
+    def quant_changed(self):
+        family = self.current_family()
+        build = self.quant.currentData()
+        self.apply_profile(Profile(build, family.context_for(build), self.images_pick.isChecked(), family.key))
+        self.profile_changed()
+
+    def profile_changed(self):
+        self.follow_running = False
+        self.render_status(self.last_status)
+        if not self.test:
+            self.save_settings()
+
+    # ── model library ────────────────────────────────────────────────────
+    def make_library(self):
+        reload_button = button(tr('重新加载'), "subtle")
+        reload_button.clicked.connect(self.reload_catalog)
+        open_button = button(tr('编辑自定义目录'))
+        open_button.clicked.connect(self.open_user_catalog)
+        self.library_reload, self.library_open = reload_button, open_button
+        _, box = self.page(tr('模型库'), tr('内置目录与自定义 models.json 合并显示；自定义条目可新增模型或覆盖同名内置模型。'),
+                           [reload_button, open_button])
+        self.library_box = QVBoxLayout()
+        self.library_box.setSpacing(14)
+        box.addLayout(self.library_box)
+        box.addStretch()
+        self.fill_library()
+
+    def fill_library(self):
+        while self.library_box.count():
+            item = self.library_box.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        for problem in self.catalog.problems:
+            self.library_box.addWidget(Hint(tr('自定义模型目录未加载：{0}', problem), "danger"))
+        for family in self.catalog.families:
+            card = Card()
+            chips = QHBoxLayout()
+            chips.setSpacing(6)
+            use = button(tr('在工作台使用'), "primary", 34)
+            use.clicked.connect(lambda _=False, key=family.key: self.use_family(key))
+            card.header(family.title, localized(family.description), use)
+            for text, name in [(localized(family.tag), "chip"),
+                               (tr('内置') if family.source == "builtin" else tr('自定义'), "chipNeutral"),
+                               (f"Strata ≥ {family.min_strata}" if family.min_strata else "", "chipNeutral"),
+                               (tr('图片输入') if family.supports_images else tr('仅文本'), "chipNeutral"),
+                               (f"family: {family.strata_family}", "chipNeutral")]:
+                if text:
+                    chips.addWidget(label(text, name, plain=True))
+            chips.addStretch()
+            card.box.addLayout(chips)
+            table = QGridLayout()
+            table.setHorizontalSpacing(18)
+            table.setVerticalSpacing(6)
+            for column, heading in enumerate([tr('版本'), tr('模型 ID'), tr('下载'), tr('一致率'), tr('说明')]):
+                table.addWidget(label(heading, "statCaption"), 0, column)
+            for row, build in enumerate(family.builds, start=1):
+                values = [build.name + ("  ★" if build.recommended else ""), family.model_id(build.name),
+                          f"{build.download_gb:g} GB" if build.download_gb else "—", build.quality or "—", build.note_text]
+                for column, value in enumerate(values):
+                    table.addWidget(label(value, "mono" if column == 1 else "muted", column == 4, plain=True), row, column)
+            table.setColumnStretch(4, 1)
+            card.box.addLayout(table)
+            card.box.addWidget(label(tr('可选上下文：{0}', " · ".join(tokens(v) for v in family.contexts)), "subtle", True))
+            self.library_box.addWidget(card)
+
+    def use_family(self, key):
+        self.family_pick.setCurrentData(key)
+        self.navigate(HOME)
+
+    def reload_catalog(self):
+        profile = self.selected_profile()
+        self.catalog = model_catalog.use_catalog(None if self.test else self.user_catalog)
+        self.fill_families()
+        self.apply_profile(profile if self.catalog.get(profile.family) else self.saved_profile())
+        self.fill_library()
+        self.render_status(self.last_status)
+        self.notify(tr('模型目录已重新加载：{0} 个模型。', len(self.catalog.families)), "check")
+
+    def open_user_catalog(self):
+        path = self.user_catalog
+        if not path.exists():
+            template = {"schema": 1, "families": [], "_help": tr('在 families 中添加模型；字段参考程序目录 assets/models.json。')}
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(template, ensure_ascii=False, indent=2), encoding="utf-8")
+            except OSError as exc:
+                self.notify(str(exc), "warning")
+                return
+        if os.name == "nt" and not self.test:
+            os.startfile(str(path))
+        self.log(tr('自定义模型目录：{0}', path))
+
+    # ── logs ─────────────────────────────────────────────────────────────
     def make_logs(self):
-        _, box = self.page()
-        box.addWidget(label(tr('运行日志'), "pageTitle"))
-        box.addWidget(label(tr('模型启动、停止和配置更新的实际输出。'), "muted"))
-        toolbar = QHBoxLayout()
         copy = button(tr('复制日志'))
-        copy.clicked.connect(lambda: QApplication.clipboard().setText(self.logs.toPlainText()))
+        copy.clicked.connect(lambda: (QApplication.clipboard().setText(self.logs.toPlainText()),
+                                      self.notify(tr('日志已复制。'), "copy")))
         save = button(tr('保存日志…'))
         save.clicked.connect(self.save_log)
         clear = button(tr('清空显示'), "subtle")
         clear.clicked.connect(lambda: self.logs.clear())
-        toolbar.addWidget(copy)
-        toolbar.addWidget(save)
-        toolbar.addStretch()
-        toolbar.addWidget(clear)
-        box.addLayout(toolbar)
+        self.log_buttons = (copy, save, clear)
+        _, box = self.page(tr('运行日志'), tr('模型启动、停止和配置更新的实际输出。'), [clear, copy, save])
         self.logs = QPlainTextEdit()
         self.logs.setReadOnly(True)
         self.logs.setMaximumBlockCount(3000)
         self.logs.setObjectName("logs")
-        self.logs.setMinimumHeight(430)
+        self.logs.setMinimumHeight(460)
         self.logs.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         box.addWidget(self.logs, 1)
 
+    # ── settings ─────────────────────────────────────────────────────────
+    def path_row(self, edit: QLineEdit, browse: QPushButton):
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        edit.setMinimumHeight(40)
+        row.addWidget(edit, 1)
+        row.addWidget(browse)
+        return row
+
     def make_settings(self):
-        _, box = self.page()
-        box.addWidget(label(tr('设置'), "pageTitle"))
-        box.addWidget(label(tr('安装位置和界面外观。'), "muted"))
-        install = Card()
-        install.box.addWidget(label(tr('Strata 安装位置'), "cardTitle"))
-        install.box.addWidget(label(tr('选择包含 agent、models 和 terminal 的根目录。'), "muted", True))
-        line = QHBoxLayout()
+        _, box = self.page(tr('设置'), tr('部署位置、硬件模式、外观与语言。'))
+        install = Card("card", (22, 20, 22, 22), 10)
+        install.header(tr('Strata 部署'), tr('选择包含 agent、models 和 terminal 的根目录。'))
         self.root = QLineEdit(str(self.settings.get("root", r"E:\Strata-Qwen-Test")))
-        self.root.setMinimumHeight(40)
         self.root.setAccessibleName(tr('Strata 安装根目录'))
         self.browse_button = button(tr('浏览…'))
         self.browse_button.clicked.connect(self.browse)
-        line.addWidget(self.root, 1)
-        line.addWidget(self.browse_button)
-        install.box.addLayout(line)
-        install.box.addWidget(label(tr("OpenCode Desktop 程序"), "cardTitle"))
-        desktop_row = QHBoxLayout()
+        install.box.addLayout(self.path_row(self.root, self.browse_button))
+        install.box.addWidget(label(tr('Strata 命令行（可选）'), "sectionTitle"))
+        self.strata_cli = QLineEdit(str(self.settings.get("strata_cli", "")))
+        self.strata_cli.setPlaceholderText(tr('留空自动选择 terminal 下最新版本的 strata.cmd'))
+        self.strata_cli.setAccessibleName(tr('Strata 命令行（可选）'))
+        self.browse_cli_button = button(tr('浏览…'))
+        self.browse_cli_button.clicked.connect(self.browse_cli)
+        install.box.addLayout(self.path_row(self.strata_cli, self.browse_cli_button))
+        install.box.addWidget(label(tr("OpenCode Desktop 程序"), "sectionTitle"))
         self.opencode_exe = QLineEdit(str(self.settings.get("opencode_exe", "")))
         self.opencode_exe.setPlaceholderText(tr("留空自动查找已安装的 OpenCode"))
         self.opencode_exe.setAccessibleName(tr("OpenCode Desktop 程序"))
-        self.opencode_exe.setMinimumHeight(40)
         self.browse_opencode_button = button(tr("浏览…"))
         self.browse_opencode_button.clicked.connect(self.browse_opencode)
-        desktop_row.addWidget(self.opencode_exe, 1)
-        desktop_row.addWidget(self.browse_opencode_button)
-        install.box.addLayout(desktop_row)
-        self.save_button = button(tr('保存安装位置'), "primary")
+        install.box.addLayout(self.path_row(self.opencode_exe, self.browse_opencode_button))
+        self.cli_state = label("", "subtle", True, plain=True)
+        install.box.addWidget(self.cli_state)
+        self.save_button = button(tr('保存部署设置'), "primary")
         self.save_button.clicked.connect(self.save_root)
         install.box.addWidget(self.save_button, 0, Qt.AlignmentFlag.AlignLeft)
         box.addWidget(install)
-        appearance = Card()
-        line = QHBoxLayout()
-        words = QVBoxLayout()
-        words.addWidget(label(tr('外观'), "cardTitle"))
-        words.addWidget(label(tr('跟随 Windows，或选择喜欢的明暗主题。'), "muted", True))
-        line.addLayout(words, 1)
-        self.theme = QComboBox()
-        self.theme.addItem(tr('跟随系统'), "system")
-        self.theme.addItem(tr('浅色'), "light")
-        self.theme.addItem(tr('深色'), "dark")
-        index = self.theme.findData(self.settings.get("theme", "system"))
-        self.theme.setCurrentIndex(max(index, 0))
-        self.theme.setMinimumWidth(135)
-        self.theme.setMinimumHeight(38)
+
+        hardware = Card("card", (22, 20, 22, 22), 10)
+        hardware.header(tr('显卡模式'), tr('自动：检测到两张及以上 NVIDIA 显卡时以 0 号为主卡、1 号为辅助卡启动；单卡时不传显卡角色。'))
+        self.gpu_mode = Choice("segment")
+        self.gpu_mode.set_items([{"text": tr('自动'), "data": "auto"}, {"text": tr('双卡模式'), "data": "dual"},
+                                 {"text": tr('单卡模式'), "data": "single"}])
+        self.gpu_mode.setCurrentData(self.settings.get("gpu_mode", "auto"))
+        if self.gpu_mode.currentIndex() < 0:
+            self.gpu_mode.setCurrentIndex(0)
+        self.gpu_mode.changed.connect(lambda _: (self.render_status(self.last_status),
+                                                 None if self.test else self.save_settings()))
+        mode_row = QHBoxLayout()
+        mode_row.addWidget(self.gpu_mode)
+        mode_row.addStretch()
+        hardware.box.addLayout(mode_row)
+        self.gpu_state = label(tr('尚未检测显卡。'), "subtle", True)
+        hardware.box.addWidget(self.gpu_state)
+        box.addWidget(hardware)
+
+        appearance = Card("card", (22, 20, 22, 22), 10)
+        appearance.header(tr('外观'), tr('跟随 Windows，或选择喜欢的明暗主题。'))
+        self.theme = Choice("segment")
+        self.theme.set_items([{"text": tr('跟随系统'), "data": "system"}, {"text": tr('浅色'), "data": "light"},
+                              {"text": tr('深色'), "data": "dark"}])
+        self.theme.setCurrentData(self.settings.get("theme", "system"))
+        if self.theme.currentIndex() < 0:
+            self.theme.setCurrentIndex(0)
         self.theme.currentIndexChanged.connect(self.theme_changed)
-        line.addWidget(self.theme)
-        appearance.box.addLayout(line)
-        box.addWidget(appearance)
-        language_card = Card()
-        language_card.box.addWidget(label(tr("界面语言"), "cardTitle"))
-        language_card.box.addWidget(label(tr("保存后重新打开应用，语言设置即可生效。"), "muted", True))
+        theme_row = QHBoxLayout()
+        theme_row.addWidget(self.theme)
+        theme_row.addStretch()
+        appearance.box.addLayout(theme_row)
+        appearance.box.addSpacing(6)
+        appearance.box.addWidget(label(tr("界面语言"), "sectionTitle"))
+        appearance.box.addWidget(label(tr("保存后重新打开应用，语言设置即可生效。"), "subtle", True))
         language_row = QHBoxLayout()
-        self.language_choice = QComboBox()
-        self.language_choice.addItem(tr("跟随系统"), "system")
-        self.language_choice.addItem("简体中文", "zh")
-        self.language_choice.addItem("English", "en")
-        index = self.language_choice.findData(self.settings.get("language", "system"))
-        self.language_choice.setCurrentIndex(max(index, 0))
-        self.language_choice.setMinimumHeight(38)
-        language_row.addWidget(self.language_choice, 1)
+        self.language_choice = Choice("segment")
+        self.language_choice.set_items([{"text": tr("跟随系统"), "data": "system"},
+                                        {"text": "简体中文", "data": "zh"}, {"text": "English", "data": "en"}])
+        self.language_choice.setCurrentData(self.settings.get("language", "system"))
+        if self.language_choice.currentIndex() < 0:
+            self.language_choice.setCurrentIndex(0)
+        language_row.addWidget(self.language_choice)
         save_language = button(tr("保存语言"))
         save_language.clicked.connect(self.save_language)
         language_row.addWidget(save_language)
-        language_card.box.addLayout(language_row)
-        box.addWidget(language_card)
-        about = Card()
-        about.box.addWidget(label(tr('使用说明'), "cardTitle"))
-        about.box.addWidget(label(tr('支持双卡 IQ2_XS 和 IQ3_XXS。关闭控制台后，已运行的模型和 OpenCode 会继续工作。'), "muted", True))
-        about.box.addWidget(label(tr('停止模型会中断生成；强制退出 OpenCode 前会再次确认。'), "muted", True))
+        language_row.addStretch()
+        appearance.box.addLayout(language_row)
+        box.addWidget(appearance)
+
+        about = Card("card", (22, 20, 22, 22), 8)
+        about.header(tr('使用说明'))
+        for text in [tr('关闭控制台后，已运行的模型和 OpenCode 会继续工作。'),
+                     tr('停止模型会中断生成；强制退出 OpenCode 前会再次确认。'),
+                     tr('切换模型或上下文前会备份 OpenCode 配置；目录外的模型服务不会被停止或替换。')]:
+            about.box.addWidget(label("•  " + text, "muted", True))
         box.addWidget(about)
         box.addStretch()
 
@@ -481,17 +708,13 @@ class Window(QMainWindow):
         self.save_settings()
         self.confirm(tr("界面语言"), tr("保存后重新打开应用，语言设置即可生效。"), tr("知道了"), True)
 
+    # ── GPU power ────────────────────────────────────────────────────────
     def make_power_page(self):
-        self.power_page_index = self.stack.count()
-        _, box = self.page()
-        row = QHBoxLayout()
-        row.addWidget(label(tr('显卡功耗'), "pageTitle"), 1)
+        self.power_page_index = POWER
         self.power_refresh = button(tr('刷新读数'))
         self.power_refresh.clicked.connect(self.refresh_power)
-        row.addWidget(self.power_refresh)
-        box.addLayout(row)
-        box.addWidget(label(tr('按显卡设置功耗上限。应用时可能需要 Windows 管理员授权。'), "muted", True))
-        self.power_status = label(tr('等待读取 NVIDIA 显卡。'), "muted", True)
+        _, box = self.page(tr('显卡功耗'), tr('按显卡设置功耗上限。应用时可能需要 Windows 管理员授权。'), [self.power_refresh])
+        self.power_status = Hint(tr('等待读取 NVIDIA 显卡。'))
         self.power_status.setTextFormat(Qt.TextFormat.PlainText)
         box.addWidget(self.power_status)
         self.power_cards = QVBoxLayout()
@@ -503,48 +726,60 @@ class Window(QMainWindow):
         if self.power_busy or not self.power_refresh.isEnabled():
             return
         self.power_refresh.setEnabled(False)
-        self.power_status.setText(tr('正在读取 NVIDIA 驱动…'))
+        self.power_status.set(tr('正在读取 NVIDIA 驱动…'))
         self.monitor_submit(lambda _: query_gpus(), self.render_power, self.power_error)
 
     def power_error(self, message):
         self.power_busy = False
         self.power_refresh.setEnabled(True)
-        self.power_status.setText(tr('功耗操作失败：{0}', message))
+        self.power_status.set(tr('功耗操作失败：{0}', message), "danger")
         self.log(tr('显卡功耗：{0}', message))
 
     def render_power(self, cards, message=None):
         self.power_busy = False
         self.power_refresh.setEnabled(True)
+        self.gpu_count = len(cards)
+        self.render_gpu_state()
         while self.power_cards.count():
             self.power_cards.takeAt(0).widget().deleteLater()
-        self.power_status.setText(message or (
+        self.power_status.set(message or (
             tr('已读取 {0} 张 NVIDIA 显卡。', len(cards)) if cards else tr('驱动未返回 NVIDIA 显卡。')
-        ))
+        ), "success" if message else "neutral")
+
         def display(value):
             return f"{value:g} W" if value is not None else tr('不可用')
 
+        c = self.colors
         for gpu in cards:
-            card = Card()
-            title = label(f"GPU {gpu.index}   {gpu.name}", "cardTitle")
-            title.setTextFormat(Qt.TextFormat.PlainText)
-            card.box.addWidget(title)
-            card.box.addWidget(label(
-                tr('当前上限  {0}     当前读数  {1}     默认  {2}', display(gpu.current), display(gpu.draw), display(gpu.default)),
-                "muted", True,
-            ))
+            card = Card("card", (22, 18, 22, 18), 10)
+            head = QHBoxLayout()
+            title = label(f"GPU {gpu.index}   {gpu.name}", "cardTitle", plain=True)
+            head.addWidget(title, 1)
+            head.addWidget(Pill(tr('可调整') if gpu.adjustable else tr('只读'), "accent" if gpu.adjustable else "neutral", False))
+            card.box.addLayout(head)
+            stats = QHBoxLayout()
+            stats.setSpacing(10)
+            for caption, value in [(tr('当前上限'), display(gpu.current)), (tr('当前读数'), display(gpu.draw)),
+                                   (tr('默认'), display(gpu.default)),
+                                   (tr('可设范围'), f"{display(gpu.minimum)} – {display(gpu.maximum)}")]:
+                stats.addWidget(StatTile(caption, value), 1)
+            card.box.addLayout(stats)
+            gauge = Gauge()
+            gauge.set_values(gpu.minimum, gpu.maximum, gpu.current, gpu.draw, gpu.default,
+                             {"track": c["border"], "fill": c["accent"], "marker": c["fg"], "default": c["subtle"]})
+            card.box.addWidget(gauge)
+            card.box.addWidget(label(tr('蓝色为当前读数，深色竖线为当前上限，灰线为默认值。'), "subtle"))
             if gpu.adjustable:
-                card.box.addWidget(label(
-                    tr('可设范围  {0} – {1}', display(gpu.minimum), display(gpu.maximum)), "muted",
-                ))
                 row = QHBoxLayout()
+                row.setSpacing(8)
                 watts = QLineEdit(format(gpu.current, "f"))
                 watts.setAccessibleName(tr('GPU {0} 目标功耗上限（瓦）', gpu.index))
-                watts.setMaximumWidth(115)
+                watts.setMaximumWidth(120)
                 watts.setMaxLength(12)
                 watts.setMinimumHeight(38)
-                row.addWidget(label(tr('目标上限')))
+                row.addWidget(label(tr('目标上限'), "muted"))
                 row.addWidget(watts)
-                row.addWidget(label("W"))
+                row.addWidget(label("W", "muted"))
                 apply = button(tr('应用'), "primary")
                 apply.clicked.connect(lambda _, item=gpu, edit=watts: self.change_power(
                     item, watts_value(edit.text().strip()), False,
@@ -564,110 +799,87 @@ class Window(QMainWindow):
         if self.power_busy or not self.power_refresh.isEnabled():
             return
         if not gpu.accepts(target):
-            self.power_status.setText(
-                tr('请输入 GPU {0} 允许的瓦数（{1}–{2} W）。', gpu.index, format(gpu.minimum, 'g'), format(gpu.maximum, 'g'))
-            )
+            self.power_status.set(
+                tr('请输入 GPU {0} 允许的瓦数（{1}–{2} W）。', gpu.index, format(gpu.minimum, 'g'), format(gpu.maximum, 'g')),
+                "warn")
             return
         action = tr('恢复默认') if reset else tr('应用')
         if not self.confirm(tr('{0}功耗上限', action), tr('将 GPU {0}（{1}）设为 {2} W。', gpu.index, gpu.name, format(target, 'g')), action):
             return
         self.power_busy = True
         self.power_refresh.setEnabled(False)
-        self.power_status.setText(tr('正在应用并读取驱动结果…'))
+        self.power_status.set(tr('正在应用并读取驱动结果…'))
         message = tr('GPU {0} 已确认设为 {1} W。', gpu.index, format(target, 'g'))
         def done(cards):
             self.render_power(cards, message)
             self.log(message)
+            self.notify(message, "check")
         self.monitor_submit(lambda _: set_power_limit(gpu.uuid, target), done, self.power_error)
 
+    def detect_gpus(self):
+        def found(cards):
+            self.gpu_count = len(cards)
+            self.render_gpu_state()
+            self.render_status(self.last_status)
+        def failed(error):
+            self.gpu_state.setText(tr('无法读取 NVIDIA 显卡：{0}', error))
+        self.monitor_submit(lambda _: query_gpus(), found, failed)
 
+    def dual_gpu(self) -> bool:
+        mode = self.gpu_mode.currentData()
+        if mode in ("dual", "single"):
+            return mode == "dual"
+        return self.gpu_count is None or self.gpu_count >= 2
+
+    def render_gpu_state(self):
+        if self.gpu_count is not None:
+            self.gpu_state.setText(tr('检测到 {0} 张 NVIDIA 显卡，当前按{1}启动。', self.gpu_count,
+                                      tr('双卡') if self.dual_gpu() else tr('单卡')))
+
+    # ── navigation & theme ───────────────────────────────────────────────
     def navigate(self, index):
         self.stack.setCurrentIndex(index)
-        for number, item in enumerate(self.nav):
-            item.setProperty("selected", number == index)
-            item.style().unpolish(item)
-            item.style().polish(item)
-        if index == self.power_page_index and not self.test:
+        for page, item in self.nav_by_page.items():
+            item.setChecked(page == index)
+        self.paint_nav_icons()
+        if index == POWER and not self.test:
             self.refresh_power()
+
+    def paint_nav_icons(self):
+        p = self.colors
+        for item in self.nav:
+            item.setIcon(symbol(item.property("glyph"), p["accent"] if item.isChecked() else p["muted"], 18))
+            item.setIconSize(QSize(18, 18))
 
     def apply_theme(self):
         theme = self.theme.currentData()
         self.dark = theme == "dark" or (theme == "system" and QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark)
-        p = ({"bg": "#17191f", "rail": "#20232b", "card": "#22262f", "border": "#343a46",
-              "fg": "#f0f3fa", "muted": "#a6b1c3", "hover": "#2c323d", "field": "#1c2028",
-              "accent": "#60b5ff", "accentfg": "#071c30", "selected": "#243c53"} if self.dark else
-             {"bg": "#f6f8fc", "rail": "#edf1f7", "card": "#ffffff", "border": "#e0e6ef",
-              "fg": "#19283e", "muted": "#6c7b91", "hover": "#f0f4fa", "field": "#ffffff",
-              "accent": "#0078d4", "accentfg": "#ffffff", "selected": "#dcebf9"})
+        p = DARK if self.dark else LIGHT
         self.colors = p
-        self.setStyleSheet("""QWidget { font-family:'Microsoft YaHei UI','Segoe UI'; font-size:14px; color:FG; }
-QMainWindow, QWidget#shell, QWidget#page, QScrollArea, QStackedWidget { background:BG; }
-QFrame#sidebar { background:RAIL; border-right:1px solid BORDER; }
-QLabel { background:transparent; border:0; }
-QLabel#brand { font-size:19px; font-weight:650; }
-QLabel#railCaption { font-size:12px; color:MUTED; }
-QLabel#railStatus { font-size:12px; color:MUTED; }
-QLabel#pageTitle { font-size:29px; font-weight:650; }
-QLabel#modelTitle { font-size:23px; font-weight:650; }
-QLabel#cardTitle { font-size:18px; font-weight:600; }
-QLabel#cardSubtitle { font-size:14px; font-weight:600; }
-QLabel#muted { font-size:13px; color:MUTED; }
-QLabel#eyebrow { font-size:12px; color:MUTED; font-weight:600; }
-QLabel#statValue { font-size:29px; font-weight:650; }
-QLabel#statText { font-size:15px; font-weight:600; }
-QLabel#iconTile { background:SELECTED; border-radius:13px; qproperty-alignment:AlignCenter; }
-QLabel#badge { background:SELECTED; color:ACCENT; padding:6px 11px; border-radius:12px; font-size:12px; }
-QFrame#card, QFrame#modelCard { background:CARD; border:1px solid BORDER; border-radius:16px; }
-QFrame#divider { background:BORDER; border:0; }
-QPushButton { background:CARD; border:1px solid BORDER; border-radius:8px; padding:8px 15px; font-weight:500; }
-QPushButton:hover { background:HOVER; }
-QPushButton:pressed { background:SELECTED; }
-QPushButton:focus { border:1px solid ACCENT; }
-QPushButton:disabled { color:MUTED; background:BG; border-color:BORDER; }
-QPushButton[kind="primary"] { background:ACCENT; color:ACCENTFG; border:1px solid ACCENT; font-weight:600; }
-QPushButton[kind="primary"]:hover { background:#168ade; color:white; }
-QPushButton[kind="primary"]:disabled { background:BORDER; border-color:BORDER; color:MUTED; }
-QPushButton[kind="nav"] { background:transparent; border:0; text-align:left; padding:10px 13px; font-size:14px; }
-QPushButton[kind="nav"]:hover { background:HOVER; }
-QPushButton[kind="nav"][selected="true"] { background:SELECTED; color:ACCENT; font-weight:600; }
-QPushButton[kind="subtle"], QPushButton[kind="link"] { background:transparent; border:0; }
-QPushButton[kind="subtle"]:hover, QPushButton[kind="link"]:hover { background:HOVER; }
-QPushButton[kind="link"] { color:ACCENT; padding:4px 9px; font-size:12px; }
-QLineEdit, QComboBox { background:FIELD; border:1px solid BORDER; border-radius:7px; padding:8px 10px; }
-QLineEdit:focus { border-bottom:2px solid ACCENT; }
-QComboBox::drop-down { border:0; width:25px; }
-QComboBox QAbstractItemView { background:CARD; selection-background-color:SELECTED; border:1px solid BORDER; }
-QPlainTextEdit#logs { background:CARD; border:1px solid BORDER; border-radius:12px; padding:14px; font-family:'Cascadia Code','Consolas','Microsoft YaHei UI'; font-size:12px; }
-QProgressBar { border:0; background:BORDER; border-radius:1px; }
-QProgressBar::chunk { background:ACCENT; border-radius:1px; }
-QScrollBar:vertical { background:transparent; width:8px; margin:3px; }
-QScrollBar::handle:vertical { background:BORDER; border-radius:3px; min-height:30px; }
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
-QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background:transparent; }
-QTableWidget#monitorTable { background:CARD; border:0; font-size:12px; }
-QHeaderView::section { background:CARD; color:MUTED; border:0; border-bottom:1px solid BORDER; padding:7px 5px; }
-QTableWidget#monitorTable::item { padding:5px; border-bottom:1px solid BORDER; }
-QDialog { background:BG; }
-QToolTip { background:CARD; color:FG; border:1px solid BORDER; padding:6px; }
-""".replace("ACCENTFG", p["accentfg"]).replace("SELECTED", p["selected"]).replace("ACCENT", p["accent"])
-            .replace("BORDER", p["border"]).replace("MUTED", p["muted"]).replace("FIELD", p["field"])
-            .replace("HOVER", p["hover"]).replace("CARD", p["card"]).replace("RAIL", p["rail"])
-            .replace("BG", p["bg"]).replace("FG", p["fg"]))
+        self.setStyleSheet(stylesheet(p))
         palette = QApplication.palette()
-        palette.setColor(QPalette.ColorRole.Window, QColor(p["bg"]))
-        palette.setColor(QPalette.ColorRole.WindowText, QColor(p["fg"]))
-        palette.setColor(QPalette.ColorRole.Base, QColor(p["card"]))
-        palette.setColor(QPalette.ColorRole.Text, QColor(p["fg"]))
-        palette.setColor(QPalette.ColorRole.Button, QColor(p["card"]))
-        palette.setColor(QPalette.ColorRole.ButtonText, QColor(p["fg"]))
-        palette.setColor(QPalette.ColorRole.Highlight, QColor(p["accent"]))
+        for role, key in [(QPalette.ColorRole.Window, "bg"), (QPalette.ColorRole.WindowText, "fg"),
+                          (QPalette.ColorRole.Base, "surface"), (QPalette.ColorRole.Text, "fg"),
+                          (QPalette.ColorRole.Button, "surface"), (QPalette.ColorRole.ButtonText, "fg"),
+                          (QPalette.ColorRole.Highlight, "accent"), (QPalette.ColorRole.HighlightedText, "accent_fg"),
+                          (QPalette.ColorRole.PlaceholderText, "subtle")]:
+            palette.setColor(role, QColor(p[key]))
         QApplication.setPalette(palette)
-        for item in self.nav:
-            item.setIcon(symbol(item.property("glyph"), p["accent"] if item.property("selected") else p["muted"]))
-            item.setIconSize(QSize(18, 18))
+        self.paint_nav_icons()
+        self.collapse_button.setIcon(symbol("menu", p["muted"], 18))
         self.refresh_button.setIcon(symbol("refresh", p["muted"], 16))
-        self.start_button.setIcon(symbol("play", p["accentfg"], 16))
-        self.model_icon.setPixmap(symbol("chip", p["accent"], 26).pixmap(30, 30))
+        self.start_button.setIcon(symbol("play", p["accent_fg"], 16))
+        self.plan_button.setIcon(symbol("download", p["muted"], 16))
+        self.close_button.setIcon(symbol("close", p["muted"], 14))
+        self.unload_button.setIcon(symbol("stop", p["muted"], 14))
+        self.all_button.setIcon(symbol("power", p["danger"], 14))
+        self.power_refresh.setIcon(symbol("refresh", p["muted"], 16))
+        self.library_reload.setIcon(symbol("refresh", p["muted"], 16))
+        self.library_open.setIcon(symbol("edit", p["muted"], 16))
+        for item, glyph in zip(self.log_buttons, ("copy", "save", "delete")):
+            item.setIcon(symbol(glyph, p["muted"], 16))
+        self.images_pick.set_colors(p)
+        self.render_budget()
         self.modern_chrome()
 
     def modern_chrome(self):
@@ -676,7 +888,12 @@ QToolTip { background:CARD; color:FG; border:1px solid BORDER; padding:6px; }
         try:
             dwm = ctypes.WinDLL("dwmapi")
             dwm.DwmSetWindowAttribute.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint]
-            for attribute, value in [(20, int(self.dark)), (33, 2)]:
+            def colorref(value):
+                color = QColor(value)
+                return color.red() | color.green() << 8 | color.blue() << 16
+            # 20 dark title bar, 33 rounded corners, 35 caption colour, 36 caption text colour (Windows 11).
+            for attribute, value in [(20, int(self.dark)), (33, 2), (35, colorref(self.colors["rail"])),
+                                     (36, colorref(self.colors["fg"]))]:
                 data = ctypes.c_int(value)
                 dwm.DwmSetWindowAttribute(int(self.winId()), attribute, ctypes.byref(data), 4)
         except OSError:
@@ -686,15 +903,37 @@ QToolTip { background:CARD; color:FG; border:1px solid BORDER; padding:6px; }
         super().showEvent(event)
         QTimer.singleShot(0, self.modern_chrome)
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if "rail_compact" not in self.settings:
+            self.set_rail_compact(self.width() < 1120)
+        narrow = self.width() - self.sidebar.width() < 940
+        self.columns.setDirection(QBoxLayout.Direction.TopToBottom if narrow else QBoxLayout.Direction.LeftToRight)
+        self.summary_card.setMaximumWidth(16777215 if narrow else 420)
+        if hasattr(self, "toast") and self.toast.isVisible():
+            self.toast.place()
+
     def theme_changed(self):
         self.apply_theme()
         if not self.test:
             self.save_settings()
 
+    def notify(self, text: str, glyph: str = "info"):
+        tone = {"warning": "warn", "check": "success"}.get(glyph, "accent")
+        color = {"warn": self.colors["warn"], "success": self.colors["success"]}.get(tone, self.colors["accent"])
+        self.toast.show_message(text, symbol(glyph, color, 18))
+
+    # ── file pickers ─────────────────────────────────────────────────────
     def browse(self):
         selected = QFileDialog.getExistingDirectory(self, tr('选择 Strata 安装根目录'), self.root.text())
         if selected:
             self.root.setText(selected)
+
+    def browse_cli(self):
+        selected, _ = QFileDialog.getOpenFileName(self, tr('选择 strata.cmd'), self.strata_cli.text() or self.root.text(),
+                                                  "Strata (strata.cmd)")
+        if selected:
+            self.strata_cli.setText(selected)
 
     def browse_opencode(self):
         selected, _ = QFileDialog.getOpenFileName(self, tr("选择 OpenCode Desktop 程序"),
@@ -706,9 +945,14 @@ QToolTip { background:CARD; color:FG; border:1px solid BORDER; padding:6px; }
         path = self.opencode_exe.text().strip()
         return Path(path) if path else None
 
+    def selected_cli(self):
+        path = self.strata_cli.text().strip()
+        return Path(path) if path else None
+
     def save_root(self):
         self.save_settings()
         self.log(tr('安装位置已保存：') + self.root.text().strip())
+        self.notify(tr('部署设置已保存。'), "check")
         self.refresh()
 
     def save_log(self):
@@ -729,13 +973,14 @@ QToolTip { background:CARD; color:FG; border:1px solid BORDER; padding:6px; }
     def confirm(self, title: str, text: str, action: str, informational: bool = False) -> bool:
         dialog = QDialog(self)
         dialog.setWindowTitle(title)
-        dialog.setFixedWidth(460)
+        dialog.setFixedWidth(480)
         dialog.setStyleSheet(self.styleSheet())
         layout = QVBoxLayout(dialog)
-        layout.setContentsMargins(26, 25, 26, 22)
-        layout.setSpacing(18)
+        layout.setContentsMargins(28, 26, 28, 22)
+        layout.setSpacing(14)
         layout.addWidget(label(title, "cardTitle"))
         layout.addWidget(label(text, "muted", True))
+        layout.addSpacing(6)
         row = QHBoxLayout()
         row.addStretch()
         if not informational:
@@ -744,18 +989,26 @@ QToolTip { background:CARD; color:FG; border:1px solid BORDER; padding:6px; }
             row.addWidget(cancel)
         okay = button(action, "primary")
         okay.clicked.connect(dialog.accept)
+        okay.setDefault(True)
         row.addWidget(okay)
         layout.addLayout(row)
         return dialog.exec() == QDialog.DialogCode.Accepted
 
+    # ── operations ───────────────────────────────────────────────────────
     def set_busy(self, busy: bool):
         self.busy = busy
+        family = self.current_family()
         for control in [self.start_button, self.close_button, self.unload_button, self.all_button,
                         self.root, self.browse_button, self.save_button, self.opencode_exe, self.browse_opencode_button,
-                        self.quant, self.context_pick, self.images_pick, self.plan_button]:
+                        self.strata_cli, self.browse_cli_button, self.gpu_mode, self.family_pick,
+                        self.quant, self.context_pick, self.plan_button, self.library_reload]:
             control.setEnabled(not busy)
+        self.images_pick.setEnabled(not busy and family.supports_images)
         self.refresh_button.setEnabled(not busy and not self.checking)
         self.progress.setVisible(busy)
+
+    def controller(self, root: Path, emit=lambda _: None):
+        return Controller(root, emit, desktop_exe=self.selected_desktop(), dual=self.dual_gpu(), cli=self.selected_cli())
 
     def operation(self, operation: str, force: bool = False, restart_service: bool = False):
         if self.busy:
@@ -766,12 +1019,12 @@ QToolTip { background:CARD; color:FG; border:1px solid BORDER; padding:6px; }
             return
         self.set_busy(True)
         profile = self.selected_profile()
-        desktop_exe = self.selected_desktop()
+        make = self.controller
         if operation == "plan":
-            self.navigate(2)
+            self.navigate(LOGS)
         self.notice.setText(tr('正在执行，请稍候。详细输出可在运行日志中查看。'))
         def execute(emit):
-            controller = Controller(root, emit, desktop_exe=desktop_exe)
+            controller = make(root, emit)
             if operation == "start":
                 return controller.start(profile, force=force, restart_service=restart_service)
             if operation == "plan":
@@ -802,33 +1055,41 @@ QToolTip { background:CARD; color:FG; border:1px solid BORDER; padding:6px; }
             else:
                 self.log(tr('已取消强制退出。没有继续卸载模型。') if operation == "all" else tr('已取消强制退出。'))
         else:
-            self.log(result.get("message", tr('操作完成。')))
+            message = result.get("message", tr('操作完成。'))
+            self.log(message)
+            self.notify(message, "check")
         self.refresh()
 
     def operation_error(self, task, error):
         self.tasks.discard(task)
         self.set_busy(False)
         self.log(tr('操作未完成：') + error)
-        self.navigate(2)
+        self.navigate(LOGS)
         self.confirm(tr('操作未完成'), error, tr('知道了'), True)
         self.refresh()
 
     def start(self):
         profile = self.selected_profile()
-        active = running_profile(self.last_status.get("health"))
+        health = self.last_status.get("health")
+        active = running_profile(health)
+        if external_model(health):
+            self.confirm(tr('端口已被其他模型占用'), tr('8080 上运行的是模型目录之外的服务，请先在其原启动器中停止它。'), tr('知道了'), True)
+            return
         if active != profile:
-            detail = tr('启动 {0} / {1}。首次启动可能下载模型。', profile.quant, profile.context_name)
+            detail = tr('启动 {0} / {1}。首次启动可能下载模型。', profile.title, profile.context_name)
             if active:
-                detail = tr('从 {0} / {1} 切换到 {2} / {3}。请先保存正在运行的任务。', active.quant, active.context_name, profile.quant, profile.context_name)
-            detail += " " + tr("图片输入将开启（CPU）。" if profile.images else "图片输入将关闭。")
-            if profile.quant == "IQ3_XXS" and profile.context == 262144:
-                detail += tr(' 64GB 内存运行此档可能出现换页、减速或加载失败。')
+                detail = tr('从 {0} / {1} 切换到 {2} / {3}。请先保存正在运行的任务。', active.title, active.context_name,
+                            profile.title, profile.context_name)
+            if profile.spec.supports_images:
+                detail += " " + (tr("图片输入将开启（CPU）。") if profile.images else tr("图片输入将关闭。"))
+            for warning in profile.spec.warning_texts(profile.quant, profile.context, profile.images):
+                detail += " " + warning
             if not self.confirm(tr('启动所选配置'), detail, tr('继续')):
                 return
         self.operation("start")
 
     def unload(self):
-        if self.confirm(tr('卸载模型'), tr('停止 Qwen 服务并释放内存和显存。模型文件会保留，正在生成的任务会被中断。'), tr('卸载模型')):
+        if self.confirm(tr('卸载模型'), tr('停止模型服务并释放内存和显存。模型文件会保留，正在生成的任务会被中断。'), tr('卸载模型')):
             self.operation("unload")
 
     def close_desktop(self, all_after: bool):
@@ -845,8 +1106,8 @@ QToolTip { background:CARD; color:FG; border:1px solid BORDER; padding:6px; }
         self.checking = True
         self.refresh_button.setEnabled(False)
         root = Path(self.root.text().strip())
-        desktop_exe = self.selected_desktop()
-        task = Task(lambda _: Controller(root, desktop_exe=desktop_exe).status())
+        make = self.controller
+        task = Task(lambda _: make(root).status())
         self.tasks.add(task)
         task.signals.result.connect(lambda result: self.status_done(task, result))
         task.signals.error.connect(lambda error: self.status_error(task, error))
@@ -863,79 +1124,96 @@ QToolTip { background:CARD; color:FG; border:1px solid BORDER; padding:6px; }
         self.tasks.discard(task)
         self.checking = False
         self.refresh_button.setEnabled(not self.busy)
-        self.model_badge.setText(tr('状态异常'))
+        self.model_badge.set(tr('状态异常'), "danger")
+        self.status_pill.set(tr('状态异常'), "danger")
         self.rail_state.setText(tr('●  状态检查失败'))
         if self.last_message != tr('状态检查：') + error:
             self.log(tr('状态检查：') + error)
+
+    # ── rendering ────────────────────────────────────────────────────────
+    def render_budget(self):
+        if not hasattr(self, "budget"):
+            return
+        profile = self.selected_profile()
+        c = self.colors
+        usable = profile.input - profile.reserved
+        self.budget.set_parts([(usable, c["accent"]), (profile.reserved, c["accent2"]), (profile.output, c["strong"])],
+                              c["border"])
+        parts = [(c["accent"], tr('可用输入 {0}', tokens(usable))), (c["accent2"], tr('压缩预留 {0}', tokens(profile.reserved))),
+                 (c["strong"], tr('输出上限 {0}', tokens(profile.output)))]
+        self.budget_legend.setText("&nbsp;&nbsp;&nbsp;".join(
+            f'<span style="color:{color}">■</span>&nbsp;{text}' for color, text in parts))
 
     def render_status(self, result):
         self.last_status = result
         health = result.get("health")
         active = running_profile(health)
+        external = external_model(health)
         if active and self.follow_running:
             self.apply_profile(active)
             self.follow_running = False
         profile = self.selected_profile()
+        family = profile.spec
         ready = active is not None and loaded(health)
-        self.model_badge.setText(tr('●  已就绪') if ready else tr('未连接') if health is None else tr('其他配置') if active is None else tr('已卸载'))
-        self.active_model.setText(tr('当前运行：{0} / {1}', active.quant, active.context_name) if ready else
-                                  tr('当前服务：{0} / {1}（已卸载）', active.quant, active.context_name) if active else
-                                  tr('当前服务为其他配置') if health else tr('当前服务未连接'))
-        if active:
-            self.active_model.setText(self.active_model.text() + " · " + tr("图片已开启" if active.images else "图片已关闭"))
+        images = (" · " + (tr("图片已开启") if active.images else tr("图片已关闭"))) if active and active.spec.supports_images else ""
+        if ready:
+            badge, tone = tr('已就绪'), "success"
+            text = tr('当前运行：{0} / {1}', active.title, active.context_name) + images
+        elif active:
+            badge, tone = tr('已卸载'), "warn"
+            text = tr('当前服务：{0} / {1}（已卸载）', active.title, active.context_name) + images
+        elif external:
+            badge, tone = tr('目录外模型'), "warn"
+            text = tr('当前服务：{0} / {1}（不在模型目录中）', external["model"],
+                      tokens(external["context"]) if external["context"] else "?")
+        elif health:
+            badge, tone, text = tr('其他配置'), "warn", tr('当前服务为其他配置')
+        else:
+            badge, tone, text = tr('未连接'), "neutral", tr('当前服务未连接')
+        self.model_badge.set(badge, tone)
+        self.status_pill.set(badge if not ready else f"{badge} · {active.title}", tone)
+        self.active_model.setText(text)
+        self.selection_title.setText(f"{profile.title}" + (tr(' · 图片输入') if profile.images else ""))
         self.context_label.setText(tr('所选上下文'))
         self.context_value.setText(profile.context_name)
-        self.threshold_value.setText(tr('{0}K（默认）', (profile.input - profile.reserved) // 1024))
+        self.threshold_value.setText(tr('{0}（默认）', tokens(profile.input - profile.reserved)))
         free = result.get("free_bytes")
         self.disk_value.setText(f"{free / 1024 ** 3:.1f} GiB" if free is not None else "—")
+        build = family.build(profile.quant)
+        self.download_tile.value.setText(f"{build.download_gb:g} GB" if build and build.download_gb else "—")
+        version = result.get("strata_version")
+        self.engine_tile.value.setText(f"{version or '—'} · {tr('双卡') if self.dual_gpu() else tr('单卡')}")
+        self.render_budget()
         self.start_button.setText(tr('切换模型并打开 OpenCode') if active and active != profile else tr('启动模型并打开 OpenCode'))
         self.desktop_status.setText(tr('运行中 · 本地代码助手') if result.get("desktop_count") else tr('未运行 · 模型就绪后即可打开'))
         self.rail_state.setText(tr('●  本地模型已就绪') if ready else tr('●  本地服务未连接') if health is None else tr('●  服务在线'))
-        if profile.quant == "IQ3_XXS" and profile.context == 262144:
-            self.model_hint.setText(tr('IQ3_XXS / 256K 会逼近 64GB 内存上限，建议先通过 64K 或 128K 验证。'))
+        rail_text = f"{active.title} · {active.context_name}" if active else external["model"] if external else "—"
+        self.rail_model.setToolTip(rail_text)
+        self.rail_model.setText(self.rail_model.fontMetrics().elidedText(rail_text, Qt.TextElideMode.ElideRight, 180))
+        self.rail_state.setStyleSheet(f"color:{self.colors['success' if ready else 'warn' if health else 'muted']};")
+        warnings = family.warning_texts(profile.quant, profile.context, profile.images)
+        if warnings:
+            self.model_hint.set(" ".join(warnings), "warn")
+        elif external:
+            self.model_hint.set(tr('当前服务是目录外的模型；此工作台不会停止或替换它。'), "warn")
         elif ready and active == profile:
-            self.model_hint.setText(tr('模型已加载，将复用当前服务，不会重复加载。'))
+            self.model_hint.set(tr('模型已加载，将复用当前服务，不会重复加载。'), "success")
         elif health and active is None:
-            self.model_hint.setText(tr('当前服务是其他模型或配置；此工作台不会自动替换它。'))
+            self.model_hint.set(tr('当前服务是其他模型或配置；此工作台不会自动替换它。'), "warn")
+        elif family.min_strata:
+            self.model_hint.set(tr('{0} 需要 Strata {1} 或更新版本。首次使用前可先做下载预检。', family.title, family.min_strata), "accent")
         else:
-            self.model_hint.setText(tr('首次使用此量化前，可预检剩余空间和下载容量。'))
-
-    def make_disk_label(self):
-        self.disk_value = label("—", "statText")
-        return self.disk_value
-
-    def make_threshold_label(self):
-        self.threshold_value = label("—", "statText")
-        return self.threshold_value
-
-    def selected_profile(self):
-        return Profile(self.quant.currentText(), self.context_pick.currentData(), self.images_pick.isChecked())
-
-    def apply_profile(self, profile):
-        self.quant.blockSignals(True)
-        self.context_pick.blockSignals(True)
-        self.images_pick.blockSignals(True)
-        self.quant.setCurrentText(profile.quant)
-        self.context_pick.setCurrentIndex(self.context_pick.findData(profile.context))
-        self.images_pick.setChecked(profile.images)
-        self.images_pick.blockSignals(False)
-        self.context_pick.blockSignals(False)
-        self.quant.blockSignals(False)
-
-    def quant_changed(self):
-        self.apply_profile(Profile(self.quant.currentText(), 65536 if self.quant.currentText() == "IQ3_XXS" else 262144, self.images_pick.isChecked()))
-        self.profile_changed()
-
-    def profile_changed(self):
-        self.follow_running = False
-        self.render_status(self.last_status)
-        if not self.test:
-            self.save_settings()
+            self.model_hint.set(tr('首次使用此量化前，可预检剩余空间和下载容量。'), "neutral")
+        if hasattr(self, "cli_state"):
+            self.cli_state.setText(tr('当前使用 Strata 命令行版本：{0}', version) if version else tr('尚未找到 strata.cmd。'))
+        if hasattr(self, "gpu_state"):
+            self.render_gpu_state()
 
     def closeEvent(self, event):
         if self.busy or self.power_busy:
             event.ignore()
             self.log(tr('操作正在进行，请等待完成后关闭控制台。'))
+            self.notify(tr('操作正在进行，请等待完成后关闭控制台。'), "warning")
         else:
             self.timer.stop()
             if not self.test:
@@ -953,7 +1231,10 @@ def main():
     app.setApplicationName(APP_NAME)
     app.setOrganizationName(APP_NAME)
     app.setStyle("Fusion")
-    app.setFont(QFont("Microsoft YaHei UI", 10))
+    font = QFont()
+    font.setFamilies(["Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI"])
+    font.setPointSize(10)
+    app.setFont(font)
     if args.generate_icon:
         args.generate_icon.mkdir(parents=True, exist_ok=True)
         icon = make_app_icon()

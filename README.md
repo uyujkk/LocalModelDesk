@@ -8,6 +8,8 @@ Local Model Desk is a Windows launcher for local models on Strata: Qwen4-35B-A3B
 
 *Workbench shown with a simulated local service.*
 
+The interface is dark-first: glass panels over an aurora backdrop, a context ring that splits the window into usable input, compaction reserve and output, and live status chips. Press **Ctrl+K** anywhere for the command palette: jump to a page, pick a model, build or context, start, unload or switch theme by typing.
+
 ## Install and start
 
 1. Use the Windows x64 portable ZIP for this build and check it against the accompanying SHA-256 file. GitHub's **Source code** links contain repository snapshots.
@@ -95,7 +97,7 @@ Per-card power draw, allowed limits, and restore controls. The readings shown ar
 
 Strata installation path, appearance, and interface language.
 
-![Settings page in light mode](docs/settings.png)
+![Settings page in dark mode](docs/settings.png)
 
 ## Build and test from source
 

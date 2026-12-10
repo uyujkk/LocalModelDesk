@@ -62,6 +62,20 @@ def run(app, output: Path) -> int:
     assert "复用" in window.model_hint.text() and "0.2.29" in window.engine_tile.value.text()
     app.processEvents()
     window.grab().save(str(output / "LocalModelDesk-qwen4-dark.png"))
+    from ui.widgets import CommandPalette
+    palette = CommandPalette(window, window.palette_commands(), "test")
+    palette.search.setText("context 1M")
+    assert palette.list.count() == 1
+    palette.run_current()
+    palette.chosen()
+    assert window.selected_profile().context == 1048576 and "1M" in window.ring.text
+    palette.search.setText("Ultra")
+    palette.run_current()
+    palette.chosen()
+    assert window.selected_profile().quant == "Ultra"
+    palette.deleteLater()
+    window.quant.setCurrentData("Balanced")
+    window.context_pick.setCurrentData(131072)
     window.render_status({"health": {"service": "strata", "model": "mystery-70b", "max_context": 32768,
         "loaded": True}, "desktop_count": 0})
     assert "目录外" in window.model_badge.text() and "mystery-70b" in window.active_model.text()

@@ -1,11 +1,14 @@
 """Reusable, theme-aware building blocks for the Local Model Desk interface."""
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+import math
+
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (QBrush, QColor, QConicalGradient, QFont, QLinearGradient, QPainter, QPainterPath, QPen,
+                           QPixmap, QRadialGradient)
 from PySide6.QtWidgets import (
-    QCheckBox, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QPushButton,
-    QSizePolicy, QVBoxLayout, QWidget,
+    QCheckBox, QDialog, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 
@@ -418,3 +421,321 @@ class Toast(QFrame):
 
     def mousePressEvent(self, event):
         self.hide()
+
+
+def glow(widget: QWidget, color: str, blur: int = 36, alpha: int = 150):
+    """A soft neon halo around a widget (a coloured, unoffset drop shadow)."""
+    effect = widget.graphicsEffect()
+    if not isinstance(effect, QGraphicsDropShadowEffect):
+        effect = QGraphicsDropShadowEffect(widget)
+        widget.setGraphicsEffect(effect)
+    shade = QColor(color)
+    shade.setAlpha(alpha)
+    effect.setColor(shade)
+    effect.setBlurRadius(blur)
+    effect.setOffset(0, 0)
+    return effect
+
+
+class AuroraBackground(QWidget):
+    """The window backdrop: three soft aurora blooms and a faint dot grid, cached per size and theme."""
+    def __init__(self):
+        super().__init__()
+        self.colors: dict = {}
+        self.cache: QPixmap | None = None
+
+    def set_colors(self, colors: dict):
+        self.colors = colors
+        self.cache = None
+        self.update()
+
+    def resizeEvent(self, event):
+        self.cache = None
+        super().resizeEvent(event)
+
+    def render_cache(self):
+        ratio = self.devicePixelRatioF()
+        pixmap = QPixmap(int(self.width() * ratio), int(self.height() * ratio))
+        pixmap.setDevicePixelRatio(ratio)
+        c = self.colors
+        pixmap.fill(QColor(c.get("bg", "#06070d")))
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w, h = self.width(), self.height()
+        alpha = int(c.get("aurora_alpha", "70"), 16)
+        for key, (x, y, r) in (("aurora1", (0.18, -0.05, 0.62)), ("aurora2", (0.92, 0.08, 0.55)),
+                               ("aurora3", (0.62, 1.05, 0.58))):
+            center = QPointF(w * x, h * y)
+            radius = max(w, h) * r
+            gradient = QRadialGradient(center, radius)
+            color = QColor(c.get(key, "#7c3aed"))
+            color.setAlpha(alpha)
+            gradient.setColorAt(0.0, color)
+            color.setAlpha(alpha // 3)
+            gradient.setColorAt(0.45, color)
+            color.setAlpha(0)
+            gradient.setColorAt(1.0, color)
+            painter.fillRect(QRectF(0, 0, w, h), QBrush(gradient))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(c.get("grid", "#10ffffff")))
+        step = 28
+        for gx in range(step // 2, w, step):
+            for gy in range(step // 2, h, step):
+                painter.drawEllipse(QPointF(gx, gy), 0.9, 0.9)
+        painter.end()
+        self.cache = pixmap
+
+    def paintEvent(self, event):
+        if self.cache is None or self.cache.deviceIndependentSize().toSize() != self.size():
+            self.render_cache()
+        painter = QPainter(self)
+        painter.drawPixmap(event.rect(), self.cache, QRectF(event.rect().topLeft() * self.cache.devicePixelRatio(),
+                                                             event.rect().size() * self.cache.devicePixelRatio()).toRect())
+
+
+class GradientLabel(QLabel):
+    """Display text filled with the cyan → violet → pink accent gradient."""
+    def __init__(self, text: str, name: str = "pageTitle"):
+        super().__init__(text)
+        self.setObjectName(name)
+        self.stops = ("#22d3ee", "#8b7cff", "#f472b6")
+
+    def set_colors(self, colors: dict):
+        self.stops = (colors["accent2"], colors["accent"], colors["accent3"])
+        self.update()
+
+    def paintEvent(self, _):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setFont(self.font())
+        width = self.fontMetrics().horizontalAdvance(self.text()) or self.width()
+        gradient = QLinearGradient(0, 0, width, 0)
+        gradient.setColorAt(0.0, QColor(self.stops[0]))
+        gradient.setColorAt(0.55, QColor(self.stops[1]))
+        gradient.setColorAt(1.0, QColor(self.stops[2]))
+        painter.setPen(QPen(QBrush(gradient), 1))
+        painter.drawText(self.contentsRect(), int(self.alignment()) | Qt.AlignmentFlag.AlignVCenter, self.text())
+
+
+class PulseDot(QWidget):
+    """A status dot; live tones emit a slow expanding ring, like a heartbeat."""
+    def __init__(self):
+        super().__init__()
+        self.setFixedSize(16, 16)
+        self.color = QColor("#9aa3bd")
+        self.live = False
+        self.phase = 0.0
+        self.timer = QTimer(self)
+        self.timer.setInterval(50)
+        self.timer.timeout.connect(self.tick)
+
+    def set_state(self, color: str, live: bool):
+        self.color, self.live = QColor(color), live
+        if live and self.isVisible():
+            self.timer.start()
+        elif not live:
+            self.timer.stop()
+        self.update()
+
+    def showEvent(self, event):
+        if self.live:
+            self.timer.start()
+        super().showEvent(event)
+
+    def hideEvent(self, event):
+        self.timer.stop()
+        super().hideEvent(event)
+
+    def tick(self):
+        self.phase = (self.phase + 0.035) % 1.0
+        self.update()
+
+    def paintEvent(self, _):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        center = QPointF(self.width() / 2, self.height() / 2)
+        if self.live:
+            ring = QColor(self.color)
+            ring.setAlphaF(0.55 * (1 - self.phase))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(ring)
+            radius = 3.5 + 4.5 * self.phase
+            painter.drawEllipse(center, radius, radius)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(self.color)
+        painter.drawEllipse(center, 3.5, 3.5)
+
+
+class StatusChip(QFrame):
+    """A rounded status chip with a pulse dot; text() reads the label, as with Pill."""
+    TONES = {"neutral": "muted", "accent": "accent", "success": "success", "warn": "warn", "danger": "danger"}
+
+    def __init__(self, text: str = "", tone: str = "neutral"):
+        super().__init__()
+        self.setObjectName("pill")
+        self.colors: dict = {}
+        box = QHBoxLayout(self)
+        box.setContentsMargins(10, 4, 13, 4)
+        box.setSpacing(6)
+        self.dot = PulseDot()
+        self.label = QLabel()
+        self.label.setTextFormat(Qt.TextFormat.PlainText)
+        box.addWidget(self.dot)
+        box.addWidget(self.label)
+        self.tone = tone
+        self.set(text, tone)
+
+    def text(self) -> str:
+        return self.label.text()
+
+    def set_colors(self, colors: dict):
+        self.colors = colors
+        self.set(self.label.text(), self.tone)
+
+    def set(self, text: str, tone: str | None = None):
+        self.label.setText(text)
+        if tone:
+            self.tone = tone
+            if tone != self.property("tone"):
+                self.setProperty("tone", tone)
+                repolish(self)
+                repolish(self.label)
+        color = self.colors.get(self.TONES.get(self.tone, "muted"), "#9aa3bd")
+        self.dot.set_state(color, self.tone in ("success", "accent"))
+
+
+class ContextRing(QWidget):
+    """A HUD-style 300° ring: usable input, compaction reserve and output share the context window."""
+    def __init__(self, size: int = 156):
+        super().__init__()
+        self.setFixedSize(size, size)
+        self.parts: list[tuple[float, str]] = []
+        self.colors = {"border": "#17ffffff", "fg": "#eef1ff", "subtle": "#5f6882",
+                       "accent": "#8b7cff", "accent2": "#22d3ee"}
+        self.text = "—"
+        self.caption = "CONTEXT"
+
+    def set_values(self, parts, text: str, colors: dict, caption: str = "CONTEXT"):
+        self.parts, self.text, self.colors, self.caption = parts, text, colors, caption
+        self.update()
+
+    def paintEvent(self, _):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        c = self.colors
+        inset = 12
+        rect = QRectF(inset, inset, self.width() - 2 * inset, self.height() - 2 * inset)
+        span, start = 300.0, 240.0          # degrees, clockwise from the lower left
+        track = QPen(QColor(c["border"]), 9, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        painter.setPen(track)
+        painter.drawArc(rect, int(start * 16), int(-span * 16))
+        ticks = QPen(QColor(c["subtle"]), 1)
+        painter.setPen(ticks)
+        center = rect.center()
+        for index in range(31):
+            angle = math.radians(start - span * index / 30)
+            outer = rect.width() / 2 + 9
+            inner = outer - (5 if index % 5 == 0 else 2.5)
+            painter.drawLine(QPointF(center.x() + inner * math.cos(angle), center.y() - inner * math.sin(angle)),
+                             QPointF(center.x() + outer * math.cos(angle), center.y() - outer * math.sin(angle)))
+        total = sum(value for value, _ in self.parts) or 1
+        cursor = start
+        for number, (value, color) in enumerate(self.parts):
+            sweep = span * value / total
+            if sweep <= 0:
+                continue
+            if number == 0:
+                gradient = QConicalGradient(center, start)
+                gradient.setColorAt(0.0, QColor(c["accent2"]))
+                gradient.setColorAt(span / 360.0, QColor(c["accent"]))
+                brush = QBrush(gradient)
+            else:
+                brush = QBrush(QColor(color))
+            pen = QPen(brush, 9, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap)
+            painter.setPen(pen)
+            gap = 1.5 if number else 0
+            painter.drawArc(rect, int((cursor - gap) * 16), int(-(max(sweep - gap, 0.5)) * 16))
+            cursor -= sweep
+        font = QFont(self.font())
+        font.setFamilies(["Cascadia Mono", "JetBrains Mono", "Consolas"])
+        font.setPixelSize(int(self.height() * 0.2))
+        font.setWeight(QFont.Weight.Bold)
+        painter.setFont(font)
+        painter.setPen(QColor(c["fg"]))
+        painter.drawText(QRectF(0, self.height() * 0.30, self.width(), self.height() * 0.30),
+                         Qt.AlignmentFlag.AlignCenter, self.text)
+        font.setPixelSize(max(9, int(self.height() * 0.065)))
+        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 2)
+        painter.setFont(font)
+        painter.setPen(QColor(c["subtle"]))
+        painter.drawText(QRectF(0, self.height() * 0.58, self.width(), self.height() * 0.12),
+                         Qt.AlignmentFlag.AlignCenter, self.caption)
+
+
+class CommandPalette(QDialog):
+    """Ctrl+K: type to filter every action and page, Enter runs it, Esc closes."""
+    def __init__(self, parent: QWidget, commands: list[tuple[str, str, object]], placeholder: str):
+        super().__init__(parent, Qt.WindowType.FramelessWindowHint | Qt.WindowType.Popup)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.commands = commands
+        self.chosen = None
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(18, 18, 18, 18)
+        frame = QFrame()
+        frame.setObjectName("palette")
+        outer.addWidget(frame)
+        glow(frame, "#000000", 40, 110)
+        box = QVBoxLayout(frame)
+        box.setContentsMargins(12, 4, 12, 10)
+        box.setSpacing(4)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText(placeholder)
+        self.search.setAccessibleName(placeholder)
+        self.list = QListWidget()
+        self.list.setObjectName("paletteList")
+        self.list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        box.addWidget(self.search)
+        box.addWidget(self.list)
+        self.search.textChanged.connect(self.filter)
+        self.search.returnPressed.connect(self.run_current)
+        self.list.itemActivated.connect(lambda _: self.run_current())
+        self.search.installEventFilter(self)
+        self.setFixedWidth(600)
+        self.filter("")
+
+    def filter(self, text: str):
+        words = text.casefold().split()
+        self.list.clear()
+        for title, keywords, action in self.commands:
+            haystack = f"{title} {keywords}".casefold()
+            if all(word in haystack for word in words):
+                item = QListWidgetItem(title)
+                item.setData(Qt.ItemDataRole.UserRole, action)
+                self.list.addItem(item)
+        if self.list.count():
+            self.list.setCurrentRow(0)
+        rows = min(max(self.list.count(), 1), 9)
+        self.list.setFixedHeight(rows * 40 + 14)
+        self.adjustSize()
+
+    def eventFilter(self, watched, event):
+        if watched is self.search and event.type() == event.Type.KeyPress:
+            if event.key() in (Qt.Key.Key_Down, Qt.Key.Key_Up):
+                row = self.list.currentRow() + (1 if event.key() == Qt.Key.Key_Down else -1)
+                self.list.setCurrentRow(max(0, min(row, self.list.count() - 1)))
+                return True
+        return super().eventFilter(watched, event)
+
+    def run_current(self):
+        item = self.list.currentItem()
+        if item is not None:
+            self.chosen = item.data(Qt.ItemDataRole.UserRole)
+            self.accept()
+
+    def open_over(self, window: QWidget):
+        self.adjustSize()
+        top = window.mapToGlobal(window.rect().topLeft())
+        self.move(top.x() + (window.width() - self.width()) // 2, top.y() + 90)
+        self.search.setFocus()
+        return self.exec()

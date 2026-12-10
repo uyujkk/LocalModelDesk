@@ -27,7 +27,7 @@ class CatalogTests(unittest.TestCase):
         families = catalog.catalog().families
         self.assertEqual(families[0].key, QWEN4)
         qwen4 = families[0]
-        self.assertEqual([b.name for b in qwen4.builds], ["Compact", "Balanced", "Ultra"])
+        self.assertEqual([b.name for b in qwen4.builds], ["Compact", "Balanced", "Ultra", "UD-Q4_K_XL"])
         self.assertEqual(qwen4.default_build().name, "Balanced")
         self.assertEqual(qwen4.context_for("Balanced"), 131072)
         self.assertTrue(qwen4.supports_images)
@@ -47,6 +47,19 @@ class CatalogTests(unittest.TestCase):
         self.assertNotIn("--kv", args)
         self.assertEqual(args[-1], "qwen4-balanced-dual12g-128k")
         command_line(Path(r"E:\Strata\strata.cmd"), args)  # every value passes the safe-argument check
+
+    def test_qwen4_unsloth_gguf_build(self):
+        profile = Profile("UD-Q4_K_XL", 131072, True, QWEN4)
+        self.assertEqual(profile.model, "qwen4-35b-a3b-ud-q4_k_xl")
+        self.assertEqual(profile.preset, "qwen4-ud-q4kxl-dual12g-128k")
+        args = profile.launch_args(Path(r"E:\Strata\models"))
+        self.assertEqual(args[:7], ["launch", "--family", QWEN4, "--model", "ud-q4_k_xl", "--context", "128k"])
+        self.assertEqual(args[args.index("--gpu-roles") + 1], "0=main,1=helper")
+        self.assertEqual(args[args.index("--vision") + 1], "on")
+        self.assertEqual(profile.preset_for(False), "qwen4-ud-q4kxl-single-128k")
+        health = {"service": "strata", "model": "qwen4-35b-a3b-ud-q4_k_xl", "max_context": 131072, "loaded": True}
+        self.assertEqual(running_profile(health).quant, "UD-Q4_K_XL")
+        command_line(Path(r"E:\Strata\strata.cmd"), args)
 
     def test_qwen4_images_and_1m_context(self):
         args = Profile("Balanced", 1048576, True, QWEN4).launch_args(Path(r"E:\m"))

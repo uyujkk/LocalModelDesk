@@ -182,6 +182,7 @@ class Window(QMainWindow):
         from monitor_ui import MonitorPage
         self.monitor = MonitorPage(self.monitor_submit, self.test)
         self.monitor.setContentsMargins(14, 10, 14, 6)
+        self.gradient_titles.append(self.monitor.title)
         self.stack.addWidget(self.monitor)
         self.make_power_page()
         self.make_logs()

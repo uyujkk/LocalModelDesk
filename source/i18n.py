@@ -300,6 +300,7 @@ ENGLISH = {
     '重新加载': 'Reload',
     '默认': 'Default',
     '双卡模式': 'Dual GPU',
+    'Strata 实时遥测：模型状态、显卡、上下文与最近请求。': 'Live Strata telemetry: model state, GPUs, context and recent requests.',
     '本地模型已就绪': 'Local model ready',
     '本地服务未连接': 'Local service offline',
     '服务在线': 'Service online',

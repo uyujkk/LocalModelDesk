@@ -1,6 +1,6 @@
 param([string] $Python = 'python', [string] $Output = (Join-Path $PSScriptRoot '..\dist'))
 $ErrorActionPreference = 'Stop'
-$Python = (Get-Command $Python -CommandType Application -ErrorAction Stop).Source
+$Python = (Get-Command $Python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 $work = Join-Path $PSScriptRoot '..\build'
 $env:PYINSTALLER_CONFIG_DIR = Join-Path $work 'cache'
 $env:PYTHONIOENCODING = 'utf-8'

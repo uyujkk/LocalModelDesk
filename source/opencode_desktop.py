@@ -159,7 +159,8 @@ class BackgroundService:
 
 
 def background_service() -> BackgroundService | None:
-    # OpenCode 2.2.7 Desktop uses its Windows user's stock service registration.
+    # OpenCode Desktop 2.2.7-2.5.1 uses its Windows user's stock service registration
+    # (2.5.1 adds a "version" field, which is ignored here).
     registration = Path.home() / ".local" / "state" / "opencode" / "service.json"
     try:
         record = read_object(registration)

@@ -47,6 +47,8 @@ Local Model Desk 是 Windows 上的本地模型启动器。它管理 Strata 上�
 
 OpenCode Desktop 2.2.6 及以上由 Local Model Desk 直接打开，并使用 `agent/opencode-v2/` 中单独的配置和会话数据。旧版 OpenCode 的配置和会话仍在原目录。首次启动若提示后台服务使用另一份配置，请先保存工作并结束运行中的任务，再点 **重启并继续**。
 
+已在 OpenCode Desktop 2.2.7 和 2.5.1 上验证。OpenCode 自动更新后可能用默认配置重新打开，而不是 `agent/opencode-v2/` 中的配置。这时请关闭它，再从 Local Model Desk 启动；若提示重启后台服务，点 **重启并继续**。
+
 新版会加载随包提供的 `strata-charts`。在 OpenCode 的 **Settings → Extensions → Plugins** 可检查插件。可用下列提示验证图表会在回复中显示并支持切换指标。
 
 > 用 `strata-chart` 格式画一张交互图。IQ2_XS 是 24 tok/s、15 GiB，IQ3_XXS 是 18 tok/s、19 GiB。这些是示例数据，提供解码速度和显存两个切换指标。

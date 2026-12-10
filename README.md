@@ -46,6 +46,8 @@ The served model ID is `model_prefix` plus the build's `arg` (`my-model-q4`), an
 
 OpenCode Desktop 2.2.6 or later uses a separate configuration and session directory under `agent/opencode-v2/`. Local Model Desk opens the installed desktop directly, configures the selected Strata model, and loads its bundled `strata-charts` GUI plugin. If an OpenCode background service is already using another configuration, finish its active tasks and accept the restart prompt. On OpenCode 1.x the existing deployment launcher and configuration are still used.
 
+Tested with OpenCode Desktop 2.2.7 and 2.5.1. After OpenCode updates itself it can reopen with its default settings instead of the ones under `agent/opencode-v2/`. Close it and start it again from Local Model Desk; accept the prompt to restart the background service if it appears.
+
 Ask for an interactive chart in chat. The plugin renders a completed `strata-chart` block as a bar chart with a switch for each supplied metric. For example, ask it to chart two sample decode rates and VRAM values in `strata-chart` format. The plugin can be inspected under **Settings → Extensions → Plugins** in OpenCode Desktop.
 
 ## Context budgets

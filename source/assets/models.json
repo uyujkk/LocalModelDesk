@@ -6,15 +6,17 @@
       "title": "Qwen4-35B-A3B",
       "tag": {"zh": "新 · MoE 35B / 激活 3B", "en": "New · MoE 35B / 3B active"},
       "description": {
-        "zh": "Strata .strata 量化包，专家常驻内存、热专家上卡。需要 Strata 0.2.26 或更新版本。",
-        "en": "Strata .strata packs with hot experts on the GPU and the rest in RAM. Needs Strata 0.2.26 or later."
+        "zh": "Strata .strata 量化包，专家常驻内存、热专家上卡。最长 1M 上下文，支持图片输入。需要 Strata 0.2.26 或更新版本。",
+        "en": "Strata .strata packs with hot experts on the GPU and the rest in RAM. Up to 1M context with image input. Needs Strata 0.2.26 or later."
       },
       "strata_family": "qwen4-35b-a3b",
       "model_prefix": "qwen4-35b-a3b-",
       "preset_prefix": "qwen4",
       "min_strata": "0.2.26",
-      "vision": "none",
-      "contexts": [8192, 32768, 65536, 131072, 262144, 524288],
+      "vision": "on",
+      "vision_note": {"zh": "使用 Qwen4 Vision 分片（0.89 GB），需要 q4-lite 引擎 0.1.75 或更新版本。图片令牌与文本共用上下文。",
+                      "en": "Uses the Qwen4 Vision shard (0.89 GB) and needs q4-lite engine 0.1.75 or later. Image tokens share the context with text."},
+      "contexts": [8192, 32768, 65536, 131072, 262144, 524288, 1048576],
       "default_context": 131072,
       "builds": [
         {"name": "Compact", "arg": "compact", "download_gb": 11.49, "quality": "89.3%",
@@ -27,8 +29,8 @@
       "launch_extra": ["--parallel", "1", "--tune", "skip"],
       "warnings": [
         {"min_context": 524288,
-         "text": {"zh": "512K 上下文会显著增加 KV 缓存和内存压力，建议先用 128K 验证。",
-                  "en": "512K context adds a lot of KV cache and memory pressure. Validate with 128K first."}}
+         "text": {"zh": "512K 及以上上下文会显著增加 KV 缓存和内存压力，建议先用 128K 验证。",
+                  "en": "512K context and above adds a lot of KV cache and memory pressure. Validate with 128K first."}}
       ]
     },
     {

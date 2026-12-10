@@ -8,11 +8,13 @@ Local Model Desk is a Windows launcher for local models on Strata: Qwen4-35B-A3B
 
 *Workbench shown with a simulated local service.*
 
+The interface is dark-first: glass panels over an aurora backdrop, a context ring that splits the window into usable input, compaction reserve and output, and live status chips. Press **Ctrl+K** anywhere for the command palette: jump to a page, pick a model, build or context, start, unload or switch theme by typing.
+
 ## Install and start
 
 1. Use the Windows x64 portable ZIP for this build and check it against the accompanying SHA-256 file. GitHub's **Source code** links contain repository snapshots.
 2. Extract the entire archive and run `LocalModelDesk.exe`. Keep its `_internal` directory alongside the executable. The ZIP includes the launcher's runtime, source, and documentation.
-3. In **Settings**, select the existing Strata deployment root. The launcher uses the newest `terminal/<version>/bin/strata.cmd` (or the CLI you set in Settings) and the model data folder `models/`. It finds OpenCode Desktop in the deployment or in the Windows installation. Enter the exact executable in Settings to override discovery. Strata, OpenCode, drivers and model weights are installed separately.
+3. In **Settings**, select the existing Strata deployment root. The launcher uses the newest `terminal/<version>/bin/strata.cmd` (or the CLI you set in Settings), which hands over to the Control that `strata update` installed under `components/control/`, and the model data folder `models/`. Settings and Home show the active Control version. It finds OpenCode Desktop in the deployment or in the Windows installation. Enter the exact executable in Settings to override discovery. Strata, OpenCode, drivers and model weights are installed separately.
 4. On **Home**, pick a model, a build and a context. **Check download** previews downloads and resource guidance. **Start model and open OpenCode** starts the local service and backs up the OpenCode configuration before updating it. With two NVIDIA GPUs, GPU 0 is the main card and GPU 1 the helper; **Settings → GPU mode** switches between Auto, Dual GPU and Single GPU.
 5. To upgrade, close the old launcher and extract the new ZIP into a separate folder. Local Model Desk keeps its preferences in `%LOCALAPPDATA%\QwenDesk\Python\settings.json`. Save the interface language in **Settings** and reopen the app to apply it.
 
@@ -20,7 +22,7 @@ Local Model Desk is a Windows launcher for local models on Strata: Qwen4-35B-A3B
 
 | Model | Builds | Contexts | Images | Strata |
 |---|---|---|---|---|
-| Qwen4-35B-A3B | Compact 11.49 GB · **Balanced 22.64 GB** · Ultra 28.08 GB | 8K–512K (default 128K) | Not yet on the Windows engine | 0.2.26 or later |
+| Qwen4-35B-A3B | Compact 11.49 GB · **Balanced 22.64 GB** · Ultra 28.08 GB | 8K–1M (default 128K) | Vision shard, q4-lite engine 0.1.75+ | 0.2.26 or later |
 | Qwen3.8-Flash-Next | IQ2_XS · IQ3_XXS | 32K–256K | CPU vision encoder | current deployments |
 
 The **Models** page lists the catalog. The built-in entries live in `assets/models.json`. To add a model, or to change a built-in one, click **Edit custom catalog**: it opens `%LOCALAPPDATA%\QwenDesk\Python\models.json`, where each family entry replaces a built-in one with the same `key`. Click **Reload** afterwards.
@@ -95,7 +97,7 @@ Per-card power draw, allowed limits, and restore controls. The readings shown ar
 
 Strata installation path, appearance, and interface language.
 
-![Settings page in light mode](docs/settings.png)
+![Settings page in dark mode](docs/settings.png)
 
 ## Build and test from source
 

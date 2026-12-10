@@ -117,6 +117,19 @@ def strata_version(path: Path) -> tuple[int, ...]:
         return ()
 
 
+def control_version(root: Path, cli: Path | None) -> str | None:
+    """The Strata Control that actually runs: `strata update` installs it under components/control and the
+    terminal's strata.py hands over to it, so its active.json wins over the terminal folder name."""
+    try:
+        active = json.loads((Path(root) / "components" / "control" / "active.json").read_text(encoding="utf-8"))
+        version = active.get("version") if isinstance(active, dict) else None
+        if isinstance(version, str) and strata_version(Path(version)):
+            return version
+    except (OSError, ValueError):
+        pass
+    return cli.parent.parent.name if cli else None
+
+
 def find_cli(root: Path, override: Path | None = None) -> Path | None:
     """The configured strata.cmd, else the newest terminal/<version>/bin/strata.cmd in the deployment."""
     if override is not None:
@@ -312,7 +325,7 @@ class Controller:
         free = shutil.disk_usage(self.root).free if self.root.is_dir() else None
         cli = self.cli
         return {"health": self.health(), "desktop_count": len(self.desktop_processes()), "free_bytes": free,
-                "strata_version": cli.parent.parent.name if cli else None}
+                "strata_version": control_version(self.root, cli)}
 
     def plan(self, profile):
         free = shutil.disk_usage(self.root).free / 1024 ** 3

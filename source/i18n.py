@@ -300,5 +300,8 @@ ENGLISH = {
     '重新加载': 'Reload',
     '默认': 'Default',
     '双卡模式': 'Dual GPU',
+    'Strata Control / 显卡': 'Strata Control / GPUs',
+    '当前生效的 Strata Control 版本：{0}': 'Active Strata Control version: {0}',
+    '图片输入将开启。': 'Image input will be enabled.',
     '单卡模式': 'Single GPU',
 }

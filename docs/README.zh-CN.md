@@ -12,7 +12,7 @@ Local Model Desk 是 Windows 上的本地模型启动器。它管理 Strata 上�
 
 1. 使用本次构建提供的 Windows x64 便携 ZIP，并核对随包的 SHA-256 文件。GitHub 的 **Source code** 是源码快照。
 2. 完整解压到独立目录。打开 `LocalModelDesk.exe`，保留同目录的 `_internal`。便携包自带应用的 Python 和 Qt 运行依赖。
-3. 进入 **设置 → Strata 部署**，选择已有部署根目录并保存。启动器自动使用 `terminal/<版本>/bin/strata.cmd` 中最新的版本，也可以手动指定。OpenCode Desktop 程序留空时自动查找已有安装。找不到或选错时，在同一页选择实际的 `OpenCode.exe`。
+3. 进入 **设置 → Strata 部署**，选择已有部署根目录并保存。启动器自动使用 `terminal/<版本>/bin/strata.cmd` 中最新的版本，也可以手动指定；它会交给 `strata update` 安装在 `components/control/` 下的新版 Control 运行，设置页和工作台显示当前生效的 Control 版本。OpenCode Desktop 程序留空时自动查找已有安装。找不到或选错时，在同一页选择实际的 `OpenCode.exe`。
 4. 在 **工作台** 选择模型、版本和上下文，点 **下载预检**。双卡时 0 号为主卡、1 号为辅助卡，可在 **设置 → 显卡模式** 切换自动 / 双卡 / 单卡。确认磁盘空间和待下载量后，点 **启动模型并打开 OpenCode**。
 
 完整便携包包含启动器、依赖、启动器源码和说明。Strata、OpenCode、NVIDIA 驱动和模型权重由各自的安装来源提供。初次部署请先安装 [Strata Terminal](https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md) 和 [OpenCode](https://opencode.ai/docs/)。目前启动器对接下面的便携部署结构。
@@ -36,7 +36,7 @@ Local Model Desk 是 Windows 上的本地模型启动器。它管理 Strata 上�
 
 | 模型 | 版本 | 上下文 | 图片 | Strata |
 |---|---|---|---|---|
-| Qwen4-35B-A3B | Compact 11.49 GB · **Balanced 22.64 GB** · Ultra 28.08 GB | 8K–512K（默认 128K） | Windows 引擎暂不支持 | 0.2.26 或更新 |
+| Qwen4-35B-A3B | Compact 11.49 GB · **Balanced 22.64 GB** · Ultra 28.08 GB | 8K–1M（默认 128K） | Vision 分片，q4-lite 引擎 0.1.75+ | 0.2.26 或更新 |
 | Qwen3.8-Flash-Next | IQ2_XS · IQ3_XXS | 32K–256K | CPU 视觉编码器 | 现有部署 |
 
 **模型库** 页面列出全部模型。内置条目在 `assets/models.json`。点 **编辑自定义目录** 会打开 `%LOCALAPPDATA%\QwenDesk\Python\models.json`，在 `families` 中新增模型，或用相同 `key` 覆盖内置条目，保存后点 **重新加载**。字段格式参见英文 README 的示例。服务报告的模型 ID 须等于 `model_prefix` 加版本的 `arg`。不在目录中的 Strata 服务显示为 **目录外模型**，工作台不会停止或替换它。

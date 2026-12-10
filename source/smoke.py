@@ -48,8 +48,10 @@ def run(app, output: Path) -> int:
     window.grab().save(str(output / "QwenDesk-dark.png"))
     window.family_pick.setCurrentData("qwen4-35b-a3b")
     qwen4 = window.selected_profile()
-    assert (qwen4.family, qwen4.quant, qwen4.context, qwen4.images) == ("qwen4-35b-a3b", "Balanced", 131072, False)
-    assert not window.images_pick.isEnabled()
+    assert (qwen4.family, qwen4.quant, qwen4.context, qwen4.images) == ("qwen4-35b-a3b", "Balanced", 131072, True)
+    window.images_pick.setChecked(False)
+    assert window.images_pick.isEnabled()
+    assert window.context_pick.findData(1048576) >= 0
     assert "切换" in window.start_button.text() and "22.64 GB" in window.download_tile.value.text()
     window.context_pick.setCurrentData(524288)
     assert "512K" in window.model_hint.text()

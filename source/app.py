@@ -371,7 +371,7 @@ class Window(QMainWindow):
         self.threshold_tile = StatTile(tr('OpenCode 压缩阈值'))
         self.disk_tile = StatTile(tr('磁盘剩余'))
         self.download_tile = StatTile(tr('下载体积'))
-        self.engine_tile = StatTile(tr('Strata / 显卡'))
+        self.engine_tile = StatTile(tr('Strata Control / 显卡'))
         self.threshold_value, self.disk_value = self.threshold_tile.value, self.disk_tile.value
         for index, tile in enumerate([self.threshold_tile, self.disk_tile, self.download_tile, self.engine_tile]):
             grid.addWidget(tile, index // 2, index % 2)
@@ -1081,7 +1081,8 @@ class Window(QMainWindow):
                 detail = tr('从 {0} / {1} 切换到 {2} / {3}。请先保存正在运行的任务。', active.title, active.context_name,
                             profile.title, profile.context_name)
             if profile.spec.supports_images:
-                detail += " " + (tr("图片输入将开启（CPU）。") if profile.images else tr("图片输入将关闭。"))
+                detail += " " + ((tr("图片输入将开启（CPU）。") if profile.spec.vision == "cpu" else tr("图片输入将开启。"))
+                                 if profile.images else tr("图片输入将关闭。"))
             for warning in profile.spec.warning_texts(profile.quant, profile.context, profile.images):
                 detail += " " + warning
             if not self.confirm(tr('启动所选配置'), detail, tr('继续')):
@@ -1205,7 +1206,7 @@ class Window(QMainWindow):
         else:
             self.model_hint.set(tr('首次使用此量化前，可预检剩余空间和下载容量。'), "neutral")
         if hasattr(self, "cli_state"):
-            self.cli_state.setText(tr('当前使用 Strata 命令行版本：{0}', version) if version else tr('尚未找到 strata.cmd。'))
+            self.cli_state.setText(tr('当前生效的 Strata Control 版本：{0}', version) if version else tr('尚未找到 strata.cmd。'))
         if hasattr(self, "gpu_state"):
             self.render_gpu_state()
 

@@ -6,8 +6,8 @@ from unittest.mock import patch
 
 import catalog
 from catalog import Catalog, CatalogError, parse
-from controller import (Controller, ControlError, MODEL, Profile, command_line, external_model, find_cli,
-                        running_profile, sync_config)
+from controller import (Controller, ControlError, MODEL, Profile, command_line, control_version, external_model,
+                        find_cli, running_profile, sync_config)
 
 QWEN4 = "qwen4-35b-a3b"
 
@@ -30,7 +30,8 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual([b.name for b in qwen4.builds], ["Compact", "Balanced", "Ultra"])
         self.assertEqual(qwen4.default_build().name, "Balanced")
         self.assertEqual(qwen4.context_for("Balanced"), 131072)
-        self.assertFalse(qwen4.supports_images)
+        self.assertTrue(qwen4.supports_images)
+        self.assertEqual(qwen4.contexts[-1], 1048576)
         legacy = catalog.catalog().get("qwen3.8-flash-next")
         self.assertEqual(legacy.context_for("IQ3_XXS"), 65536)
         self.assertEqual(legacy.context_for("IQ2_XS"), 262144)
@@ -47,9 +48,34 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(args[-1], "qwen4-balanced-dual12g-128k")
         command_line(Path(r"E:\Strata\strata.cmd"), args)  # every value passes the safe-argument check
 
+    def test_qwen4_images_and_1m_context(self):
+        args = Profile("Balanced", 1048576, True, QWEN4).launch_args(Path(r"E:\m"))
+        self.assertEqual(args[args.index("--vision") + 1], "on")
+        self.assertEqual(args[args.index("--context") + 1], "1m")
+        self.assertEqual(Profile("Balanced", 1048576, True, QWEN4).preset, "qwen4-balanced-dual12g-1m")
+        command_line(Path(r"E:\Strata\strata.cmd"), args)
+        text = Profile("Balanced", 131072, False, QWEN4).launch_args(Path(r"E:\m"))
+        self.assertEqual(text[text.index("--vision") + 1], "off")
+
     def test_images_are_never_requested_from_a_family_without_vision(self):
-        args = Profile("Compact", 32768, True, QWEN4).launch_args(Path(r"E:\m"))
+        user = self.root / "models.json"
+        user.write_text(json.dumps({"families": [
+            {"key": "text-only", "strata_family": "t", "model_prefix": "t-", "contexts": [8192],
+             "builds": [{"name": "A"}], "vision": "none"}]}), encoding="utf-8")
+        catalog.use_catalog(user)
+        args = Profile("A", 8192, True, "text-only").launch_args(Path(r"E:\m"))
         self.assertEqual(args[args.index("--vision") + 1], "off")
+
+    def test_control_version_prefers_updated_control(self):
+        cli = self.root / "terminal" / "0.1.57" / "bin" / "strata.cmd"
+        self.assertEqual(control_version(self.root, cli), "0.1.57")
+        active = self.root / "components" / "control" / "active.json"
+        active.parent.mkdir(parents=True)
+        active.write_text('{"version": "0.1.78", "folder": "0.1.78"}', encoding="utf-8")
+        self.assertEqual(control_version(self.root, cli), "0.1.78")
+        active.write_text('{"version": "../evil"}', encoding="utf-8")
+        self.assertEqual(control_version(self.root, cli), "0.1.57")
+        self.assertIsNone(control_version(self.root / "none", None))
 
     def test_single_gpu_mode_drops_roles_and_uses_own_preset(self):
         profile = Profile("Ultra", 524288, False, QWEN4)

@@ -15,6 +15,8 @@ from i18n import current_language
 ASSETS = Path(__file__).resolve().parent / "assets"
 BUILTIN = ASSETS / "models.json"
 SAFE = re.compile(r"[A-Za-z0-9._=-]+")
+#: the Strata `launch --vision` words that turn pictures on; "none" means the family reads no images
+VISION_MODES = ("cpu", "gpu", "on")
 
 
 class CatalogError(ValueError):
@@ -83,7 +85,7 @@ class Family:
 
     @property
     def supports_images(self) -> bool:
-        return self.vision in ("cpu", "gpu")
+        return self.vision in VISION_MODES
 
     def build(self, name: str) -> Build | None:
         return next((item for item in self.builds if item.name == name), None)
@@ -144,7 +146,7 @@ def _family(data: dict, source: str) -> Family:
         model_prefix=need("model_prefix", str), preset_prefix=str(data.get("preset_prefix") or key),
         builds=tuple(builds), contexts=contexts,
         default_context=default_context if default_context in contexts else contexts[-1],
-        vision=vision if vision in ("cpu", "gpu", "none") else "none",
+        vision=vision if vision in VISION_MODES else "none",
         tag=data.get("tag", ""), description=data.get("description", ""), vision_note=data.get("vision_note", ""),
         min_strata=str(data.get("min_strata", "")), launch_extra=extra, legacy_presets=legacy,
         warnings=warnings, source=source)

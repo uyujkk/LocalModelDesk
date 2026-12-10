@@ -22,7 +22,7 @@ The interface is dark-first: glass panels over an aurora backdrop, a context rin
 
 | Model | Builds | Contexts | Images | Strata |
 |---|---|---|---|---|
-| Qwen4-35B-A3B | Compact 11.49 GB · **Balanced 22.64 GB** · Ultra 28.08 GB | 8K–1M (default 128K) | Vision shard, q4-lite engine 0.1.75+ | 0.2.26 or later |
+| Qwen4-35B-A3B | Compact 11.49 GB · **Balanced 22.64 GB** · Ultra 28.08 GB · UD-Q4_K_XL 38.9 GB (GGUF, layer split on two cards) | 8K–1M (default 128K) | Vision shard, q4-lite engine 0.1.75+ | 0.2.26 or later |
 | Qwen3.8-Flash-Next | IQ2_XS · IQ3_XXS | 32K–256K | CPU vision encoder | current deployments |
 
 The **Models** page lists the catalog. The built-in entries live in `assets/models.json`. To add a model, or to change a built-in one, click **Edit custom catalog**: it opens `%LOCALAPPDATA%\QwenDesk\Python\models.json`, where each family entry replaces a built-in one with the same `key`. Click **Reload** afterwards.

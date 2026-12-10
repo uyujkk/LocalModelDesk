@@ -24,7 +24,9 @@
         {"name": "Balanced", "arg": "balanced", "download_gb": 22.64, "quality": "96.8%", "recommended": true,
          "note": {"zh": "推荐 · 质量与速度平衡", "en": "Recommended · balanced quality and speed"}},
         {"name": "Ultra", "arg": "ultra", "download_gb": 28.08, "quality": "97.6%",
-         "note": {"zh": "最接近原始模型", "en": "Closest to the original model"}}
+         "note": {"zh": "最接近原始模型", "en": "Closest to the original model"}},
+        {"name": "UD-Q4_K_XL", "arg": "ud-q4_k_xl", "download_gb": 38.9, "quality": "97.7%",
+         "note": {"zh": "Unsloth GGUF · 可两张卡分层运行", "en": "Unsloth GGUF · splits its layers across two cards"}}
       ],
       "launch_extra": ["--parallel", "1", "--tune", "skip"],
       "warnings": [

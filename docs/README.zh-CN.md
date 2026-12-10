@@ -38,7 +38,7 @@ Local Model Desk 是 Windows 上的本地模型启动器。它管理 Strata 上�
 
 | 模型 | 版本 | 上下文 | 图片 | Strata |
 |---|---|---|---|---|
-| Qwen4-35B-A3B | Compact 11.49 GB · **Balanced 22.64 GB** · Ultra 28.08 GB | 8K–1M（默认 128K） | Vision 分片，q4-lite 引擎 0.1.75+ | 0.2.26 或更新 |
+| Qwen4-35B-A3B | Compact 11.49 GB · **Balanced 22.64 GB** · Ultra 28.08 GB · UD-Q4_K_XL 38.9 GB（GGUF，两张卡分层运行） | 8K–1M（默认 128K） | Vision 分片，q4-lite 引擎 0.1.75+ | 0.2.26 或更新 |
 | Qwen3.8-Flash-Next | IQ2_XS · IQ3_XXS | 32K–256K | CPU 视觉编码器 | 现有部署 |
 
 **模型库** 页面列出全部模型。内置条目在 `assets/models.json`。点 **编辑自定义目录** 会打开 `%LOCALAPPDATA%\QwenDesk\Python\models.json`，在 `families` 中新增模型，或用相同 `key` 覆盖内置条目，保存后点 **重新加载**。字段格式参见英文 README 的示例。服务报告的模型 ID 须等于 `model_prefix` 加版本的 `arg`。不在目录中的 Strata 服务显示为 **目录外模型**，工作台不会停止或替换它。

@@ -114,7 +114,8 @@ def run(app, output: Path) -> int:
                           "gpu_temp": [60, 61, 63, 65], "cpu_pct": [4, 14, 9, 13],
                           "gpu_pcie_rx_mb": [0, 50, 0, 180, 0, 190, 60],
                           "disk_read_mb": [0, 0, 12.1, 0, 1.2], "gpu_power": [62, 95, 130, 122, 160]}
-    window.monitor.received(overview_model(fixture, "metrics"))
+    monitor_model = overview_model(fixture, "metrics")
+    window.monitor.received(monitor_model)
     app.processEvents()
     window.grab().save(str(output / "QwenDesk-embedded-overview.png"))
     canvas = window.monitor.canvas
@@ -203,6 +204,12 @@ def run(app, output: Path) -> int:
     assert english.power_refresh.text() == "Refresh readings"
     app.processEvents()
     english.grab().save(str(output / "LocalModelDesk-power-en.png"))
+    english.resize(1250, 900)
+    english.navigate(MONITOR)
+    english.monitor.received(monitor_model)
+    app.processEvents()
+    assert english.monitor.title.text() == "Strata monitor"
+    english.grab().save(str(output / "LocalModelDesk-monitor-en.png"))
     english.navigate(SETTINGS)
     app.processEvents()
     english.grab().save(str(output / "LocalModelDesk-settings-en.png"))

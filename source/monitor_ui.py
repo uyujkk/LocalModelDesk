@@ -4,8 +4,10 @@ from i18n import tr
 from io import StringIO
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QKeyEvent, QPainter
-from PySide6.QtWidgets import QLabel, QHBoxLayout, QPushButton, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QKeyEvent, QLinearGradient, QPainter, QPen
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QPushButton, QScrollArea, QVBoxLayout, QWidget
+
+from ui.widgets import GradientLabel, label
 from rich.cells import cell_len
 from rich.console import Console
 from rich.text import Text
@@ -106,11 +108,19 @@ class OverviewCanvas(QWidget):
 
     def paintEvent(self, _):
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor("#212121"))
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        # A dark console panel in both themes: rounded, with a faint cyan-to-violet rim.
+        panel = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        rim = QLinearGradient(panel.topLeft(), panel.topRight())
+        rim.setColorAt(0.0, QColor(34, 211, 238, 110))
+        rim.setColorAt(1.0, QColor(139, 124, 255, 110))
+        painter.setPen(QPen(QBrush(rim), 1))
+        painter.setBrush(QColor(11, 13, 23, 235))
+        painter.drawRoundedRect(panel, 18, 18)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
         for row, segments in enumerate(self.lines):
-            x = 16.0
-            y = 16.0 + row * self.row_height
+            x = 20.0
+            y = 18.0 + row * self.row_height
             for segment in segments:
                 if segment.control:
                     continue
@@ -119,9 +129,9 @@ class OverviewCanvas(QWidget):
                 font.setBold(bool(style and style.bold))
                 painter.setFont(font)
                 rgb = style.color.get_truecolor() if style and style.color and not style.color.is_default else None
-                color = QColor(rgb.red, rgb.green, rgb.blue) if rgb else QColor("#dadada")
+                color = QColor(rgb.red, rgb.green, rgb.blue) if rgb else QColor("#dde2f2")
                 if style and style.dim:
-                    color = QColor("#999999")
+                    color = QColor("#8a93ad")
                 painter.setPen(color)
                 position = 0
                 for index, char in enumerate(segment.text):
@@ -148,22 +158,31 @@ class MonitorPage(QWidget):
         self.pending = False
         self.paused = False
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setContentsMargins(18, 16, 18, 14)
+        layout.setSpacing(16)
         header = QHBoxLayout()
-        title = QLabel(tr('Strata 监控'))
-        title.setObjectName("pageTitle")
-        header.addWidget(title, 1)
+        header.setSpacing(10)
+        words = QVBoxLayout()
+        words.setSpacing(4)
+        words.addWidget(label("03 · MONITOR", "eyebrow"))
+        self.title = GradientLabel(tr('Strata 监控'))
+        words.addWidget(self.title)
+        words.addWidget(label(tr('Strata 实时遥测：模型状态、显卡、上下文与最近请求。'), "pageSubtitle", True))
+        header.addLayout(words, 1)
         self.pause = QPushButton(tr('暂停刷新'))
         self.pause.clicked.connect(self.toggle_pause)
         refresh = QPushButton(tr('立即刷新'))
         refresh.clicked.connect(self.resume_and_refresh)
-        header.addWidget(self.pause)
-        header.addWidget(refresh)
+        self.pause.setProperty("kind", "subtle")
+        header.addWidget(self.pause, 0, Qt.AlignmentFlag.AlignTop)
+        header.addWidget(refresh, 0, Qt.AlignmentFlag.AlignTop)
         layout.addLayout(header)
         self.canvas = OverviewCanvas()
         self.canvas.installEventFilter(self)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.viewport().setAutoFillBackground(False)
         scroll.setWidget(self.canvas)
         layout.addWidget(scroll, 1)
         self.timer = QTimer(self)

@@ -77,9 +77,9 @@ The **Monitor** page shows prompt progress, output rate, GPU usage, and recent r
 
 ### Model catalog
 
-Built-in and custom models, their builds, served model IDs and contexts.
+The catalog shows each build, its served model ID and available contexts. Qwen4 includes the Unsloth UD-Q4_K_XL GGUF build.
 
-![Models page listing Qwen4-35B-A3B and Qwen3.8-Flash-Next](docs/models.png)
+![Models page showing Qwen4-35B-A3B, including UD-Q4_K_XL, and Qwen3.8 Flash Next](docs/models.png)
 
 ### Embedded Strata monitor
 

@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Local Model Desk</title>
+<style>
+*{box-sizing:border-box} :root{color-scheme:dark;--mint:#64e7c8;--muted:#a0aec3;--line:#2b384c}
+body{margin:0;background:radial-gradient(ellipse at 14% 0,#162d38,transparent 52%),#0e141f;color:#eef4ff;font:14px/1.55 'Segoe UI','Microsoft YaHei UI',sans-serif;min-height:100vh}
+main{width:min(1080px,100%);padding:24px 32px;margin:auto}
+header,.flex,.row,.brand,footer,.legend div{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.brand{font-size:19px;font-weight:650;letter-spacing:-.4px}.brand svg{width:34px}
+h1{font-size:27px;letter-spacing:-.8px;margin:0 0 2px}h2{font-size:17px;margin:0 0 16px}
+small,p,label{color:var(--muted);margin:0}small{font-size:12px}label{font-size:13px}
+header{padding-bottom:18px;border-bottom:1px solid var(--line)}
+.intro{margin:21px 0 19px}.tag{background:#24394a;color:#b6e3ff;border-radius:6px;font-size:11px;font-weight:600;padding:3px 8px;letter-spacing:.6px}
+.grid{display:grid;grid-template-columns:1.28fr 1fr;gap:18px;align-items:stretch}
+section,footer{background:#172031;border:1px solid var(--line);border-radius:16px;padding:21px;min-width:0}
+section:last-child{background:linear-gradient(140deg,#1c2c40,#161e2d)}
+button,select{font:inherit;color:inherit;border:1px solid #384861;background:#111a29;border-radius:9px;padding:9px 12px;cursor:pointer}
+select{display:block;width:100%;margin-top:5px}button:hover:enabled,select:hover{border-color:var(--mint)}
+button:focus-visible,select:focus-visible{outline:2px solid var(--mint);outline-offset:2px}
+#scenario{margin:0;width:auto}.fields{display:grid;grid-template-columns:1.3fr 1fr;gap:12px;margin:14px 0}
+#note{font-size:13px;min-height:21px;overflow-wrap:anywhere}.size{margin:18px 0 0;border-top:1px solid var(--line);padding-top:14px}
+.link{display:flex;align-items:center;gap:9px;margin-top:14px;color:#dce4f2}
+input{appearance:none;cursor:pointer;background:#45536b;border-radius:20px;width:35px;height:20px;margin:0;padding:3px}
+input:checked{background:var(--mint)}input:before{content:"";display:block;width:14px;height:14px;border-radius:50%;background:white}
+input:checked:before{transform:translateX(15px);background:#0e3240}
+.ring{width:143px;height:143px;margin:4px auto 17px;border-radius:50%;background:conic-gradient(var(--mint) 81.25%,#ada3ff 0 87.5%,#63a6ff 0);display:grid;place-items:center;box-shadow:0 0 36px #45d0bf10}
+.ring div{background:#1a2639;border-radius:50%;width:120px;height:120px;display:flex;flex-direction:column;align-items:center;justify-content:center}
+#total{font-size:31px;font-weight:650;line-height:1.18}.legend div{padding:5px 0;color:#cad5e6}
+.legend span:before{content:"";display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:9px;background:var(--mint)}
+.legend div:nth-child(2) span:before{background:#ada3ff}.legend div:last-child span:before{background:#63a6ff}
+b{font-variant-numeric:tabular-nums;color:#f1f7ff;font-weight:600}
+footer{margin-top:18px;background:#192639;flex-wrap:wrap;padding:16px 21px}
+#status{color:var(--mint);font-weight:600}#status.blocked{color:#ffca7e}#status:before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:8px;background:currentColor}
+#modelId{font-family:Consolas,monospace;overflow-wrap:anywhere}#start{color:#062a2b;background:var(--mint);border-color:transparent;font-weight:650;min-width:125px}
+button:disabled{opacity:.43;cursor:default}#warning{font-size:13px;color:#ffca7e;margin-top:10px}
+#warning:empty{display:none}.detail{padding-top:13px;font-size:12px;text-align:center}
+@media(max-width:790px){main{padding:16px}.grid{grid-template-columns:1fr;gap:12px}.budget{display:grid;grid-template-columns:140px 1fr;align-items:center;gap:20px}.ring{margin:0}section,footer{padding:16px}.intro{margin:14px 0}.tag{display:none}footer{margin-top:12px}.actions{flex-grow:1}.actions button{flex:1}.brand{font-size:16px;gap:7px}.brand svg{width:26px}h1{font-size:22px}}
+@media(max-width:480px){.budget{grid-template-columns:100px 1fr;gap:12px}.ring{width:100px;height:100px}.ring div{width:83px;height:83px}#total{font-size:22px}.legend div{font-size:12px;gap:4px}.fields{gap:8px}header .flex label{display:none}main{padding:12px}#scenario{max-width:133px}.actions{width:100%}.intro p{font-size:12px}}
+main{height:100dvh;display:flex;flex-direction:column}
+.grid{min-height:0;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#465873 transparent}
+header,footer,.intro,.detail{flex-shrink:0}
+@media(max-width:790px){
+  header{padding-bottom:10px}.intro{margin:10px 0}
+  h2{font-size:15px;margin-bottom:8px}
+  section,footer{padding:12px 14px}.grid{gap:10px}
+  .fields{margin:8px 0}.size{margin:8px 0 0;padding:8px 0 0}
+  .link{margin-top:8px}select{padding:6px 9px;margin-top:3px}
+  .detail{display:none}.budget{grid-template-columns:102px 1fr}
+  .ring{width:102px;height:102px}.ring div{width:85px;height:85px}
+  #total{font-size:22px}.legend div{padding:3px 0}
+  #modelId{display:none}footer{margin-top:10px}
+}
+@media(max-width:480px){
+  .actions{width:auto;gap:6px}.actions button{font-size:13px;padding:8px 5px;white-space:nowrap}
+  #start{min-width:84px}footer{gap:7px;padding:10px}#status{font-size:12px}
+  .legend div{font-size:12px}
+}
+@media(max-height:580px){
+  .intro,.detail{display:none}main{padding:9px 12px}.grid{margin-top:8px}
+  header{padding-bottom:8px}footer{margin-top:8px;padding:8px 10px}
+  #scenario{padding:5px 9px}#modelId{display:none}
+}
+</style>
+<main>
+<header>
+<div class="brand"><svg viewBox="0 0 36 36" fill="none" stroke="#64e7c8" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"><path d="M3 11 18 3l15 8-15 8Z" fill="#245e60"/><path d="m3 18 15 8 15-8"/><path d="m3 25 15 8 15-8" stroke="#81aaff"/></svg>Local Model Desk<span class="tag">WEBVIEW2</span></div>
+<div class="flex"><label for="scenario">模拟服务</label><select id="scenario" aria-label="模拟服务状态"><option value="offline">未启动</option><option value="ready">已加载</option><option value="unloaded">已卸载</option><option value="external">目录外模型</option><option value="pending">检查中</option><option value="error">查询超时</option></select></div>
+</header>
+<div class="intro"><h1>模型工作台</h1><p>交互演示 · 使用内置模型目录和模拟数据，不会启动真实服务。</p></div>
+<div class="grid">
+<section><h2>模型配置</h2>
+<label>模型<select id="family"></select></label>
+<div class="fields"><label>量化版本<select id="build"></select></label><label>上下文长度<select id="context"></select></label></div>
+<p id="note"></p>
+<div class="row size"><span>模型大小</span><b id="size"></b></div>
+<label class="link"><input type="checkbox" id="linked">模拟联动 OpenCode</label>
+<p id="warning"></p>
+</section>
+<section><h2>上下文预算</h2><div class="budget">
+<div class="ring"><div><b id="total"></b><small>tokens</small></div></div>
+<div class="legend">
+<div><span>可用输入</span><b id="usable"></b></div>
+<div><span>压缩预留</span><b id="reserved"></b></div>
+<div><span>输出上限</span><b id="output"></b></div>
+</div></div></section>
+</div>
+<footer>
+<div aria-live="polite"><div id="status">正在读取本地目录…</div><small id="modelId"></small></div>
+<div class="flex actions"><button id="stop" disabled>模拟卸载</button><button id="start" disabled>模拟启动</button></div>
+</footer>
+<p class="detail">实验版仅预览文本模型。切换模型、版本或上下文后，模拟服务将重置。</p>
+</main>
+<script>
+const el = id => document.getElementById(id);
+const scenario=el('scenario'), family=el('family'), build=el('build'), ctx=el('context');
+let catalog;
+function fill(select,items,field,chosen){
+  select.replaceChildren(...items.map((item,i)=>new Option(item[field],i)));
+  select.selectedIndex=Math.max(0,items.findIndex(chosen));
+}
+function pickFamily(){
+  const f=catalog[family.selectedIndex];
+  fill(build,f.builds,'name',b=>b.name===f.default);
+  pickBuild();
+}
+function pickBuild(){
+  const b=catalog[family.selectedIndex].builds[build.selectedIndex];
+  fill(ctx,b.contexts,'label',c=>c.tokens===b.default);
+  reset();
+}
+function reset(){scenario.value='offline';render()}
+function render(){
+  if(!catalog)return;
+  const b=catalog[family.selectedIndex].builds[build.selectedIndex];
+  const c=b.contexts[ctx.selectedIndex], flags=c.states[scenario.value];
+  const link=el('linked').checked;
+  el('note').textContent=b.note;
+  el('size').textContent=b.gb==null?'未标注':b.gb+' GB';
+  el('modelId').textContent=b.model+' / '+c.label;
+  el('warning').textContent=c.warnings.join(' ');
+  el('total').textContent=c.label;
+  for(const key of ['usable','reserved','output'])el(key).textContent=c[key].toLocaleString('en-US');
+  const a=c.usable*100/c.tokens, end=(c.usable+c.reserved)*100/c.tokens;
+  document.querySelector('.ring').style.background='conic-gradient(var(--mint) '+a+'%, #ada3ff 0 '+end+'%, #63a6ff 0)';
+  el('status').textContent='模拟 · '+scenario.selectedOptions[0].text;
+  el('status').classList.toggle('blocked',flags.blocked);
+  el('start').disabled=!(link?flags.linked:flags.start);
+  el('stop').disabled=!flags.unload;
+  el('start').textContent=flags.reuse?(link?'模拟打开 OpenCode':'模型已就绪'):(link?'模拟启动并联动':'模拟启动');
+}
+family.onchange=pickFamily; build.onchange=pickBuild; ctx.onchange=reset;
+scenario.onchange=render;el('linked').onchange=render;
+el('start').onclick=()=>{scenario.value='ready';render();if(el('linked').checked)el('status').textContent='模拟 · 已联动 OpenCode'};
+el('stop').onclick=()=>{scenario.value='offline';render()};
+window.chrome.webview.addEventListener('message',event=>{
+  if(event.data.schema!==1||event.data.simulated!==true)return;
+  catalog=event.data.families;
+  fill(family,catalog,'title',()=>true);
+  pickFamily();
+  requestAnimationFrame(()=>requestAnimationFrame(()=>window.chrome.webview.postMessage('ready')));
+});
+</script>
+</html>

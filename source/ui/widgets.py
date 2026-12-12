@@ -7,7 +7,7 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (QBrush, QColor, QConicalGradient, QFont, QLinearGradient, QPainter, QPainterPath, QPen,
                            QPixmap, QRadialGradient)
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+    QCheckBox, QDialog, QFrame, QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
@@ -20,6 +20,30 @@ def label(text: str, name: str = "", wrap: bool = False, plain: bool = False) ->
     if plain:
         item.setTextFormat(Qt.TextFormat.PlainText)
     return item
+
+
+class ElidedLabel(QLabel):
+    """A single line that retains its full value for resizing and tooltips."""
+    def __init__(self, name: str):
+        super().__init__()
+        self.setObjectName(name)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.full_text = ""
+
+    def setText(self, text: str):
+        self.full_text = text
+        self.setToolTip(text)
+        self.setAccessibleName(text)
+        self.fit()
+
+    def fit(self):
+        super().setText(self.fontMetrics().elidedText(
+            self.full_text, Qt.TextElideMode.ElideRight, self.contentsRect().width()))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit()
 
 
 def button(text: str, kind: str = "secondary", height: int = 38) -> QPushButton:
@@ -157,7 +181,7 @@ class Tile(QFrame):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName(title)
         box = QVBoxLayout(self)
-        box.setContentsMargins(14, 11, 14, 11)
+        box.setContentsMargins(12, 9, 12, 9)
         box.setSpacing(3)
         top = QHBoxLayout()
         top.setSpacing(6)
@@ -169,9 +193,9 @@ class Tile(QFrame):
             top.addWidget(chip)
         box.addLayout(top)
         if meta:
-            box.addWidget(label(meta, "tileMeta", True))
+            box.addWidget(label(meta, "tileMeta", True, plain=True))
         if note:
-            box.addWidget(label(note, "subtle", True))
+            box.addWidget(label(note, "subtle", True, plain=True))
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
 
     def set_checked(self, checked: bool):
@@ -216,12 +240,11 @@ class Choice(QWidget):
         if style == "segment":
             self.frame = QFrame()
             self.frame.setObjectName("segment")
-            self.row = QHBoxLayout(self.frame)
+            self.row = QGridLayout(self.frame)
             self.row.setContentsMargins(3, 3, 3, 3)
             self.row.setSpacing(2)
             outer.addWidget(self.frame)
         else:
-            from PySide6.QtWidgets import QGridLayout
             self.row = QGridLayout()
             self.row.setSpacing(10)
             outer.addLayout(self.row)
@@ -240,20 +263,33 @@ class Choice(QWidget):
                 widget.setCheckable(True)
                 widget.setCursor(Qt.CursorShape.PointingHandCursor)
                 widget.clicked.connect(lambda _=False, i=number: self.pick(i))
-                self.row.addWidget(widget, 1)
             else:
                 widget = Tile(item["text"], item.get("meta", ""), item.get("note", ""), item.get("badge", ""))
                 widget.clicked.connect(lambda i=number: self.pick(i))
-                columns = self.columns or max(1, len(items))
-                self.row.addWidget(widget, number // columns, number % columns)
             widget.setEnabled(item.get("enabled", True))
             if item.get("tip"):
                 widget.setToolTip(item["tip"])
             self.widgets.append(widget)
+        self.arrange()
+
+    def set_columns(self, columns: int):
+        if columns != self.columns:
+            self.columns = columns
+            self.arrange()
+
+    def arrange(self):
+        # Reposition the existing controls so a resize does not change the selection.
+        columns = self.columns or max(1, len(self.widgets))
+        for i in range(self.row.columnCount()):
+            self.row.setColumnStretch(i, 0)
+        for i, widget in enumerate(self.widgets):
+            self.row.removeWidget(widget)
+            self.row.addWidget(widget, i // columns, i % columns)
+            self.row.setColumnStretch(i % columns, 1)
 
     def pick(self, index: int):
-        if index != self.index:
-            self.setCurrentIndex(index)
+        # A checkable button toggles before clicked(). Restore it on a repeated pick.
+        self.setCurrentIndex(index)
 
     def _mark(self):
         for number, widget in enumerate(self.widgets):
@@ -368,14 +404,16 @@ class Gauge(QWidget):
 
 
 class StatTile(QFrame):
-    def __init__(self, caption: str, value: str = "—", name: str = "statSmall"):
+    def __init__(self, caption: str, value: str = "—", name: str = "statSmall", *, elide=False):
         super().__init__()
         self.setObjectName("inset")
         box = QVBoxLayout(self)
         box.setContentsMargins(14, 11, 14, 11)
         box.setSpacing(4)
         self.caption = label(caption, "statCaption")
-        self.value = label(value, name, plain=True)
+        self.value = ElidedLabel(name) if elide else label(value, name, plain=True)
+        if elide:
+            self.value.setText(value)
         box.addWidget(self.caption)
         box.addWidget(self.value)
 
@@ -416,8 +454,9 @@ class Toast(QFrame):
     def place(self):
         parent = self.parentWidget()
         if parent:
+            self.text.setMaximumWidth(min(380, parent.width() - 110))
             self.adjustSize()
-            self.move(parent.width() - self.width() - 24, parent.height() - self.height() - 24)
+            self.move(max(8, parent.width() - self.width() - 24), max(8, parent.height() - self.height() - 124))
 
     def mousePressEvent(self, event):
         self.hide()
@@ -701,7 +740,8 @@ class CommandPalette(QDialog):
         self.search.returnPressed.connect(self.run_current)
         self.list.itemActivated.connect(lambda _: self.run_current())
         self.search.installEventFilter(self)
-        self.setFixedWidth(600)
+        self.setFixedWidth(min(600, parent.width() - 12))
+        self.max_rows = max(2, min(9, (parent.height() - 145) // 40))
         self.filter("")
 
     def filter(self, text: str):
@@ -715,7 +755,7 @@ class CommandPalette(QDialog):
                 self.list.addItem(item)
         if self.list.count():
             self.list.setCurrentRow(0)
-        rows = min(max(self.list.count(), 1), 9)
+        rows = min(max(self.list.count(), 1), self.max_rows)
         self.list.setFixedHeight(rows * 40 + 14)
         self.adjustSize()
 
@@ -736,6 +776,7 @@ class CommandPalette(QDialog):
     def open_over(self, window: QWidget):
         self.adjustSize()
         top = window.mapToGlobal(window.rect().topLeft())
-        self.move(top.x() + (window.width() - self.width()) // 2, top.y() + 90)
+        self.move(top.x() + (window.width() - self.width()) // 2,
+                  top.y() + max(0, min(90, window.height() - self.height() - 8)))
         self.search.setFocus()
         return self.exec()

@@ -2,11 +2,11 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import catalog
 from catalog import Catalog, CatalogError, parse
-from controller import (Controller, ControlError, MODEL, Profile, command_line, control_version, external_model,
+from controller import (Controller, ControlError, DEFAULT_PROFILE, MODEL, Profile, command_line, control_version, external_model,
                         find_cli, running_profile, sync_config)
 
 QWEN4 = "qwen4-35b-a3b"
@@ -78,6 +78,8 @@ class CatalogTests(unittest.TestCase):
         catalog.use_catalog(user)
         args = Profile("A", 8192, True, "text-only").launch_args(Path(r"E:\m"))
         self.assertEqual(args[args.index("--vision") + 1], "off")
+        health = {"service": "strata", "model": "t-a", "max_context": 8192, "images": True, "loaded": True}
+        self.assertEqual(external_model(health)["kind"], "config")
 
     def test_control_version_prefers_updated_control(self):
         cli = self.root / "terminal" / "0.1.57" / "bin" / "strata.cmd"
@@ -106,7 +108,9 @@ class CatalogTests(unittest.TestCase):
         other = dict(health, model="mystery-70b")
         self.assertIsNone(running_profile(other))
         self.assertEqual(external_model(other)["model"], "mystery-70b")
+        self.assertEqual(external_model(other)["kind"], "model")
         self.assertIsNone(running_profile(dict(health, service="other")))
+        self.assertIsNone(external_model(None))
 
     def test_external_model_is_never_stopped(self):
         c = Controller(self.root)
@@ -166,6 +170,128 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(model["name"], "Qwen4-35B-A3B Balanced via Strata")
         self.assertEqual(model["limit"]["context"], 131072)
         self.assertIn(MODEL, data["provider"]["strata"]["models"])
+
+
+class LaunchGuardTests(unittest.TestCase):
+    def setUp(self):
+        workspace = Path(__file__).resolve().parent / "test-work"
+        workspace.mkdir(exist_ok=True)
+        temp = tempfile.TemporaryDirectory(dir=workspace)
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.cli = root / "terminal" / "0.2.29" / "bin" / "strata.cmd"
+        self.cli.parent.mkdir(parents=True)
+        self.cli.touch()
+        self.config = root / "agent" / "config" / "opencode" / "opencode.json"
+        self.config.parent.mkdir(parents=True)
+        self.config.write_text(json.dumps({"provider": {"strata": {"models": {MODEL: {"limit": {}}}}}}),
+                               encoding="utf-8")
+        (root / "agent" / "Start-Qwen-Desktop.cmd").touch()
+        self.health = {"service": "strata", "model": MODEL, "max_context": DEFAULT_PROFILE.context, "loaded": True}
+        with patch("controller.find_desktop", return_value=None):
+            self.controller = Controller(root)
+        self.desktop = Mock()
+        self.controller.desktop_processes = Mock(return_value=[self.desktop])
+        self.controller.health = Mock(return_value=self.health)
+        self.controller.run_cli = Mock()
+
+    def test_unrecognised_responses_and_changed_profiles_never_close_or_restart(self):
+        c = self.controller
+        for health, kind in (({}, "service"), (dict(self.health, service="other"), "service"),
+                             (dict(self.health, max_context=8192), "config"), (dict(self.health, images=0), "config"),
+                             (dict(self.health, loaded="false"), "config"), (dict(self.health, model="new"), "model")):
+            with self.subTest(health=health):
+                self.assertIsNone(running_profile(health))
+                self.assertEqual(external_model(health)["kind"], kind)
+                c.health.return_value = health
+                with self.assertRaises(ControlError):
+                    c.start(force=True)
+                with self.assertRaises(ControlError):
+                    c.stop()
+                with self.assertRaises(ControlError):
+                    c.close(force=True, stop_after=True)
+        for health, expected in ((self.health, None), (None, DEFAULT_PROFILE),
+                                 (dict(self.health, images=True), DEFAULT_PROFILE)):
+            with self.subTest(health=health, expected=expected):
+                c.health.return_value = health
+                with self.assertRaises(ControlError):
+                    c.start(force=True, expected=expected)
+                with self.assertRaises(ControlError):
+                    c.stop(expected=expected)
+                with self.assertRaises(ControlError):
+                    c.close(force=True, stop_after=True, expected=expected)
+        c.health.return_value = None
+        self.assertIn("未连接", c.stop(expected=None)["message"])
+        self.desktop.kill.assert_not_called()
+        c.run_cli.assert_not_called()
+
+    def test_switch_rechecks_snapshot_after_plan(self):
+        c = self.controller
+        c.health.side_effect = [self.health, dict(self.health, max_context=65536)]
+        with self.assertRaises(ControlError):
+            c.start(Profile("Balanced", 131072, False, QWEN4), expected=DEFAULT_PROFILE, force=True)
+        c.run_cli.assert_called_once()
+        self.assertIn("--plan", c.run_cli.call_args.args[0])
+        self.desktop.kill.assert_not_called()
+
+    def test_model_that_appears_while_desktop_exits_is_left_alone(self):
+        c = self.controller
+        c.desktop_processes.side_effect = lambda: [] if self.desktop.kill.called else [self.desktop]
+        for operation in ("start", "close"):
+            with self.subTest(operation=operation):
+                self.desktop.kill.reset_mock()
+                c.health.side_effect = [None, self.health]
+                with self.assertRaises(ControlError):
+                    if operation == "start":
+                        c.start(force=True, expected=None)
+                    else:
+                        c.close(force=True, stop_after=True, expected=None)
+                self.desktop.kill.assert_called_once()
+                c.run_cli.assert_not_called()
+
+    def test_missing_cli_blocks_shutdown_but_not_reuse(self):
+        c = self.controller
+        self.cli.unlink()
+        with self.assertRaises(ControlError):
+            c.close(force=True, stop_after=True, expected=DEFAULT_PROFILE)
+        for health in (None, dict(self.health, loaded=False)):
+            c.health.return_value = health
+            with self.assertRaises(ControlError):
+                c.start(force=True)
+        self.desktop.kill.assert_not_called()
+        c.health.return_value = self.health
+        sync_config(self.config)
+        self.assertIn("已在运行", c.start(expected=DEFAULT_PROFILE)["message"])
+        c.run_cli.assert_not_called()
+
+    def test_wrong_loaded_model_fails_immediately_and_preserves_config(self):
+        c = self.controller
+        before = self.config.read_bytes()
+        c.health.side_effect = [None, dict(self.health, model="other")]
+        c.desktop_processes.return_value = []
+        with patch("controller.time.sleep") as sleep, self.assertRaisesRegex(ControlError, "其他模型或上下文"):
+            c.start(expected=None)
+        sleep.assert_not_called()
+        c.run_cli.assert_called_once()
+        self.assertEqual(self.config.read_bytes(), before)
+
+    def test_status_survives_unreadable_disk_and_reports_cli_separately(self):
+        c = self.controller
+        with patch("controller.shutil.disk_usage", side_effect=PermissionError):
+            status = c.status()
+        self.assertIsNone(status["free_bytes"])
+        self.assertTrue(status["cli_available"])
+        self.assertEqual(status["health"], self.health)
+        c.cli_override = self.cli.with_name("missing.cmd")
+        self.assertFalse(c.status()["cli_available"])
+
+    def test_unreadable_service_preserves_desktop_status_without_reporting_offline(self):
+        self.controller.health.side_effect = ControlError("unavailable")
+        status = self.controller.status()
+        self.assertEqual(status["error"], "unavailable")
+        self.assertNotIn("health", status)
+        self.assertEqual(status["desktop_count"], 1)
+        self.assertTrue(status["cli_available"])
 
 
 if __name__ == "__main__":

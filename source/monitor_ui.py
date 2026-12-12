@@ -1,19 +1,19 @@
 """Render Strata's Rich Overview into the current Qt page."""
-from i18n import tr
-
 from io import StringIO
+import time
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QKeyEvent, QLinearGradient, QPainter, QPen
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QPushButton, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QBoxLayout, QFrame, QHBoxLayout, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
-from ui.widgets import GradientLabel, label
 from rich.cells import cell_len
 from rich.console import Console
 from rich.text import Text
 
+from i18n import tr
 from strata_overview import overview
 from telemetry import fetch, normalize, number, obj, rows
+from ui.widgets import GradientLabel, label
 
 
 def clean_fields(mapping):
@@ -59,10 +59,61 @@ def overview_model(raw, source):
     return model
 
 
+def narrow_overview(model, columns, frozen):
+    """Stack the same readings when the four-column terminal view no longer fits."""
+    accent = "#22d3ee"
+    sampled_at = model.get("sampled_at")
+    stale = sampled_at is not None and time.time() - sampled_at > 6
+    marker = "FROZEN" if frozen else "STALE" if stale else "LIVE"
+    fmt = overview.fmt
+    content = Text()
+    content.append(model["phase_text"], "bold " + accent)
+    content.append(f"   [{marker}]\n", "#a3e635" if marker == "LIVE" else "#fbbf24")
+    speed, note, _ = model["speed"]
+    content.append(fmt(speed, 1, " tok/s") + "  ", "bold")
+    content.append(note + "\n", "dim")
+    done, total = model["progress"]
+    if done is not None and total:
+        content.append(f"{fmt(done)} / {fmt(total)}  {done / total:.0%}\n")
+        content.append_text(overview.bar(done / total, columns, "solid", accent))
+        content.append("\n")
+    if model["queued"]:
+        content.append(f"{model['queued']} queued\n")
+    content.append(str(model["model"] or "—") + "\n", "dim")
+
+    gpu = model["gpu"]
+    for title, (used, limit), unit in (
+        ("Context", model["context"], ""),
+        ("VRAM", (gpu["vram_used"], gpu["vram_total"]), " GiB"),
+        ("System RAM", model["ram"], " GiB"),
+    ):
+        content.append(f"\n{title}  ", "bold " + accent)
+        content.append(f"{fmt(used, 1 if unit else 0)} / {fmt(limit)}{unit}\n")
+        ratio = used / limit if limit and used is not None else None
+        content.append_text(overview.bar(ratio, columns, "solid", accent))
+        content.append("\n")
+
+    for card in gpu["cards"] or [gpu]:
+        name = overview.short_gpu(card.get("name"))
+        prefix = f"GPU {card['index']}" if card.get("index") is not None else "GPU"
+        content.append(f"\n{prefix}  {name}\n", "bold " + accent)
+        content.append(f"{fmt(card['util'], 0, '%')}   {fmt(card['temp'], 0, ' °C')}   {fmt(card['power'], 0, ' W')}\n")
+        if "mem_used" in card:
+            content.append(f"{fmt(card['mem_used'], 1)} / {fmt(card['mem_total'])} GiB\n", "dim")
+    content.append(f"\nCPU {fmt(model['cpu']['load'], 0, '%')}   Disk read {fmt(model['disk']['read'], 1, ' MB/s')}\n")
+    content.append("\nRecent requests\n", "bold " + accent)
+    if not model["recent"]:
+        content.append("No requests yet", "dim")
+    for request in model["recent"]:
+        stamp = time.strftime("%H:%M:%S", time.localtime(request["time"])) if request["time"] else "--"
+        content.append(f"{stamp}  {request['state']}  {fmt(request['tps'], 1, ' tok/s')}\n")
+        content.append(f"In {fmt(request['prompt'])}  Out {fmt(request['output'])}  {fmt(request['duration'], 1, ' s')}\n", "dim")
+    return content
+
+
 class OverviewCanvas(QWidget):
     def __init__(self):
         super().__init__()
-        self.setMinimumWidth(625)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName("Strata Overview")
         self.model = None
@@ -75,20 +126,24 @@ class OverviewCanvas(QWidget):
     def refresh_layout(self):
         font = QFont("Consolas")
         font.setStyleHint(QFont.StyleHint.Monospace)
-        for size in range(16, 10, -1):
+        narrow = self.width() < 625
+        sizes = (13,) if narrow else range(16, 10, -1)
+        for size in sizes:
             font.setPixelSize(size)
             metrics = QFontMetricsF(font)
-            columns = int((self.width() - 32) / metrics.horizontalAdvance("M"))
+            columns = int((self.width() - (40 if narrow else 32)) / metrics.horizontalAdvance("M"))
             if columns >= 106:
                 break
         self.text_font = font
         self.cell_width = metrics.horizontalAdvance("M")
         self.row_height = round(metrics.height()) + 2
         self.ascent = metrics.ascent()
-        columns = max(78, min(110, columns))
+        columns = max(1, columns) if narrow else max(78, min(110, columns))
         console = Console(file=StringIO(), width=columns, force_terminal=True, color_system="truecolor",
                           legacy_windows=False, highlight=False)
-        if self.model is not None:
+        if narrow and self.model is not None:
+            content = narrow_overview(self.model, columns, self.frozen)
+        elif self.model is not None:
             content = overview.render(self.model, width=columns, height=34,
                                       connection="http://127.0.0.1:8080",
                                       connection_state=self.status, frozen=self.frozen,
@@ -160,23 +215,26 @@ class MonitorPage(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 16, 18, 14)
         layout.setSpacing(16)
-        header = QHBoxLayout()
-        header.setSpacing(10)
+        self.header = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         words = QVBoxLayout()
         words.setSpacing(4)
         words.addWidget(label("03 · MONITOR", "eyebrow"))
         self.title = GradientLabel(tr('Strata 监控'))
         words.addWidget(self.title)
-        words.addWidget(label(tr('Strata 实时遥测：模型状态、显卡、上下文与最近请求。'), "pageSubtitle", True))
-        header.addLayout(words, 1)
+        self.subtitle = label(tr('Strata 实时遥测：模型状态、显卡、上下文与最近请求。'), "pageSubtitle", True)
+        words.addWidget(self.subtitle)
+        self.header.addLayout(words, 1)
         self.pause = QPushButton(tr('暂停刷新'))
         self.pause.clicked.connect(self.toggle_pause)
         refresh = QPushButton(tr('立即刷新'))
         refresh.clicked.connect(self.resume_and_refresh)
         self.pause.setProperty("kind", "subtle")
-        header.addWidget(self.pause, 0, Qt.AlignmentFlag.AlignTop)
-        header.addWidget(refresh, 0, Qt.AlignmentFlag.AlignTop)
-        layout.addLayout(header)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(10)
+        buttons.addWidget(self.pause, 0, Qt.AlignmentFlag.AlignTop)
+        buttons.addWidget(refresh, 0, Qt.AlignmentFlag.AlignTop)
+        self.header.addLayout(buttons)
+        layout.addLayout(self.header)
         self.canvas = OverviewCanvas()
         self.canvas.installEventFilter(self)
         scroll = QScrollArea()
@@ -190,6 +248,17 @@ class MonitorPage(QWidget):
         self.timer.timeout.connect(self.refresh)
         if not test:
             self.timer.start()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        narrow = self.width() < 560
+        compact = narrow or self.height() < 440
+        self.layout().setContentsMargins(*((4, 4, 4, 4) if compact else (18, 16, 18, 14)))
+        self.layout().setSpacing(8 if compact else 16)
+        self.header.setSpacing(6 if narrow else 10)
+        self.header.setDirection(QBoxLayout.Direction.TopToBottom if narrow else QBoxLayout.Direction.LeftToRight)
+        self.title.setVisible(not narrow)
+        self.subtitle.setVisible(not compact)
 
     def eventFilter(self, watched, event):
         if watched is self.canvas and isinstance(event, QKeyEvent) and event.type() == QEvent.Type.KeyPress:

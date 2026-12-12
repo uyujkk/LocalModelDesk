@@ -18,6 +18,21 @@ The interface is dark-first: glass panels over an aurora backdrop, a context rin
 4. On **Home**, pick a model, a build and a context. **Check download** previews downloads and resource guidance. **Start model and open OpenCode** starts the local service and backs up the OpenCode configuration before updating it. With two NVIDIA GPUs, GPU 0 is the main card and GPU 1 the helper; **Settings → GPU mode** switches between Auto, Dual GPU and Single GPU.
 5. To upgrade, close the old launcher and extract the new ZIP into a separate folder. Local Model Desk keeps its preferences in `%LOCALAPPDATA%\QwenDesk\Python\settings.json`. Save the interface language in **Settings** and reopen the app to apply it.
 
+### Workbench controls in v1.1.0
+
+The bottom bar keeps the selected build, context, logs, download check and launch action visible as you scroll. **Model size** comes from the catalog. **Check download** shows the remaining download.
+
+- **Link OpenCode** is on by default. Turn it off for **Start model only**. Launching or switching in this mode leaves OpenCode and its configuration alone. Switching can interrupt active requests. The launcher remembers this preference.
+- If the running model already matches, you can open or sync OpenCode without reloading the model. **Use running profile** copies the active build, context and image setting back to the selection. It does not restart the service.
+- When the status check fails or the service is outside the catalog, the launcher blocks model changes. Check **Logs** and refresh. If the service changes during confirmation, check its new status before trying again.
+- Click **Save deployment settings** to apply path edits. Selecting a model or theme leaves unsaved paths alone. If automatic GPU detection fails, the launcher omits dual GPU roles. You can choose a mode in **Settings**.
+
+### Windows 11 Snap Layouts
+
+Press **Win+Z** or hover over the maximize button to choose a [Windows Snap Layout](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/ui/apply-snap-layout-menu). The minimum client area is 410 × 300 logical pixels. On narrow screens the sidebar collapses, controls wrap and the monitor switches to a vertical summary. Widen the window to restore the previous sidebar preference and the full dashboard.
+
+[View the 640-pixel workbench with simulated service data](docs/snap-en.png)
+
 ## Models and the catalog
 
 | Model | Builds | Contexts | Images | Strata |

@@ -12,7 +12,7 @@ from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QPainter, QPixmap
 DARK = {
     "bg": "#06070d", "rail": "#990b0d17", "surface": "#0dffffff", "surface2": "#14ffffff", "field": "#0affffff",
     "solid": "#12141f", "border": "#17ffffff", "strong": "#2bffffff", "fg": "#eef1ff", "muted": "#9aa3bd",
-    "subtle": "#5f6882", "hover": "#14ffffff", "pressed": "#21ffffff",
+    "subtle": "#a2acc5", "hover": "#14ffffff", "pressed": "#21ffffff",
     "accent": "#8b7cff", "accent_hover": "#a598ff", "accent_fg": "#070614", "accent_soft": "#268b7cff",
     "accent2": "#22d3ee", "accent3": "#f472b6",
     "success": "#34d399", "success_soft": "#1f34d399", "warn": "#fbbf24", "warn_soft": "#1ffbbf24",
@@ -22,7 +22,7 @@ DARK = {
 LIGHT = {
     "bg": "#eef1f8", "rail": "#b3ffffff", "surface": "#b8ffffff", "surface2": "#80ffffff", "field": "#e6ffffff",
     "solid": "#ffffff", "border": "#1a0f172a", "strong": "#300f172a", "fg": "#0b1020", "muted": "#4f5a72",
-    "subtle": "#8a93a8", "hover": "#0d0f172a", "pressed": "#170f172a",
+    "subtle": "#56647d", "hover": "#0d0f172a", "pressed": "#170f172a",
     "accent": "#5b4cff", "accent_hover": "#4a3af0", "accent_fg": "#ffffff", "accent_soft": "#1f5b4cff",
     "accent2": "#0891b2", "accent3": "#db2777",
     "success": "#059669", "success_soft": "#1f059669", "warn": "#b45309", "warn_soft": "#24f59e0b",
@@ -81,18 +81,18 @@ QLabel#railCaption { font-size:10px; font-weight:700; color:@subtle; letter-spac
 QLabel#pageTitle { font-size:30px; font-weight:700; }
 QLabel#pageSubtitle { font-size:13px; color:@muted; }
 QLabel#eyebrow { font-size:10px; font-weight:700; color:@accent2; letter-spacing:2.5px; font-family:MONO; }
-QLabel#sectionTitle { font-size:11px; font-weight:700; color:@subtle; letter-spacing:1.5px; font-family:MONO; }
+QLabel#sectionTitle { font-size:12px; font-weight:650; color:@muted; letter-spacing:0.6px; }
 QLabel#cardTitle { font-size:16px; font-weight:650; }
 QLabel#cardSubtitle { font-size:14px; font-weight:600; }
 QLabel#muted { font-size:13px; color:@muted; }
 QLabel#subtle { font-size:12px; color:@subtle; }
-QLabel#statCaption { font-size:10px; font-weight:700; color:@subtle; letter-spacing:1.5px; font-family:MONO; }
+QLabel#statCaption { font-size:11px; font-weight:600; color:@muted; letter-spacing:0.4px; }
 QLabel#statValue { font-size:22px; font-weight:700; font-family:MONO; }
 QLabel#statSmall { font-size:16px; font-weight:650; font-family:MONO; }
 QLabel#heroValue { font-size:38px; font-weight:750; font-family:MONO; }
 QLabel#mono { font-family:MONO; font-size:12px; color:@muted; }
 QLabel#tileTitle { font-size:14px; font-weight:650; }
-QLabel#tileMeta { font-size:11px; color:@muted; font-family:MONO; }
+QLabel#tileMeta { font-size:12px; color:@muted; }
 QLabel#chip { background:@accent_soft; color:@accent; border:1px solid @accent_soft; border-radius:9px; padding:2px 9px; font-size:10px; font-weight:700; letter-spacing:0.5px; }
 QLabel#chipNeutral { background:@surface2; color:@muted; border:1px solid @border; border-radius:9px; padding:2px 9px; font-size:11px; font-family:MONO; }
 QLabel#kbd { background:@surface2; color:@muted; border:1px solid @strong; border-radius:6px; padding:1px 6px; font-size:11px; font-family:MONO; }
@@ -118,9 +118,12 @@ QFrame#inset { background:@surface2; border:1px solid @border; border-radius:14p
 QFrame#kpi { background:@surface; border:1px solid @border; border-top:1px solid @strong; border-radius:16px; }
 QFrame#divider { background:@border; border:0; }
 QFrame#railStatus { background:@surface; border:1px solid @border; border-radius:14px; }
+QFrame#actionBar { background:@rail; border-top:1px solid @strong; }
+QLabel#selection { font-size:15px; font-weight:650; }
 
 QFrame#tile { background:@surface2; border:1px solid @border; border-radius:14px; }
 QFrame#tile:hover { border-color:@strong; background:@hover; }
+QFrame#tile:focus { border:1px solid @accent2; }
 QFrame#tile[checked="true"] { background:qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 @accent_soft, stop:1 @surface2); border:1px solid qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 @accent2, stop:1 @accent); }
 QFrame#tile[enabled="false"] { background:@surface; }
 
@@ -139,6 +142,7 @@ QPushButton[kind="primary"] { background:qlineargradient(x1:0,y1:0,x2:1,y2:0, st
 QPushButton[kind="primary"]:hover { background:qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 @accent2, stop:0.4 @accent_hover, stop:1 @accent_hover); }
 QPushButton[kind="primary"]:disabled { background:@surface2; border:1px solid @border; color:@subtle; }
 QPushButton[kind="danger"] { color:@danger; }
+QPushButton[kind="danger"]:disabled { color:@subtle; }
 QPushButton[kind="danger"]:hover { background:@danger_soft; border-color:@danger; }
 QPushButton[kind="subtle"], QPushButton[kind="link"], QPushButton[kind="icon"] { background:transparent; border:1px solid transparent; }
 QPushButton[kind="subtle"]:hover, QPushButton[kind="link"]:hover, QPushButton[kind="icon"]:hover { background:@hover; border-color:@border; }
@@ -165,7 +169,10 @@ QScrollBar::handle:vertical { background:@strong; border-radius:3px; min-height:
 QScrollBar::handle:vertical:hover { background:@accent; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background:transparent; }
-QScrollBar:horizontal { height:0; }
+QScrollBar:horizontal { background:transparent; height:10px; margin:2px 4px; }
+QScrollBar::handle:horizontal { background:@strong; border-radius:3px; min-width:36px; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width:0; }
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background:transparent; }
 QTableWidget#monitorTable { background:@surface; border:0; font-size:12px; }
 QHeaderView::section { background:@surface; color:@muted; border:0; border-bottom:1px solid @border; padding:7px 5px; }
 QTableWidget#monitorTable::item { padding:5px; border-bottom:1px solid @border; }

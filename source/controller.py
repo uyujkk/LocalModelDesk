@@ -108,6 +108,8 @@ def _legacy():
 QUANTS = tuple(build.name for build in _legacy().builds) if _legacy() else ("IQ2_XS", "IQ3_XXS")
 CONTEXTS = _legacy().contexts if _legacy() else (32768, 65536, 131072, 262144)
 DEFAULT_PROFILE = Profile("IQ2_XS", CONTEXT)
+# A missing expectation allows a fresh lookup. Explicit None requires an offline port.
+_UNSPECIFIED = object()
 
 
 def strata_version(path: Path) -> tuple[int, ...]:
@@ -132,18 +134,18 @@ def control_version(root: Path, cli: Path | None) -> str | None:
 
 def find_cli(root: Path, override: Path | None = None) -> Path | None:
     """The configured strata.cmd, else the newest terminal/<version>/bin/strata.cmd in the deployment."""
-    if override is not None:
-        return override if override.is_file() else None
-    terminal = Path(root) / "terminal"
     try:
+        if override is not None:
+            return override if override.is_file() else None
+        terminal = Path(root) / "terminal"
         versions = sorted((item for item in terminal.iterdir() if item.is_dir() and strata_version(item)),
                           key=strata_version, reverse=True)
-    except OSError:
+        for folder in versions:
+            cli = folder / "bin" / "strata.cmd"
+            if cli.is_file():
+                return cli
+    except (OSError, ValueError):
         return None
-    for folder in versions:
-        cli = folder / "bin" / "strata.cmd"
-        if cli.is_file():
-            return cli
     return None
 
 
@@ -159,34 +161,54 @@ def active_model_context(health: dict | None, profile: Profile) -> bool:
 
 
 def matches(health: dict | None, profile=DEFAULT_PROFILE) -> bool:
-    return active_model_context(health, profile) and (health.get("images") is True) == profile.images
+    return active_model_context(health, profile) and health.get("images", False) is profile.images
 
 
 def running_profile(health):
     """The catalog profile the service runs, or None (offline, or a model this catalog does not know)."""
     if not health or health.get("service") != "strata":
         return None
-    found = catalog().find_model(str(health.get("model", "")))
+    found = catalog().find_model(health.get("model", ""))
     context = health.get("max_context")
-    if not found or type(context) is not int:
+    images = health.get("images", False)
+    if not found or type(context) is not int or type(images) is not bool or type(health.get("loaded")) is not bool:
         return None
     family, build = found
-    profile = Profile(build.name, context, health.get("images") is True, family.key)
-    return profile if matches(health, profile) else None
+    if context not in family.contexts or (images and not family.supports_images):
+        return None
+    return Profile(build.name, context, images, family.key)
 
 
 def external_model(health) -> dict | None:
-    """A Strata service whose model is outside the catalog: shown, never stopped or replaced."""
-    if not health or running_profile(health) is not None:
+    """Explain why a responding endpoint must be treated as read-only."""
+    if health is None or running_profile(health) is not None:
         return None
     context = health.get("max_context")
-    return {"model": str(health.get("model") or "?")[:80],
+    model = health.get("model")
+    if health.get("service") != "strata":
+        kind = "service"
+    elif isinstance(model, str) and model and not catalog().find_model(model):
+        kind = "model"
+    else:
+        kind = "config"
+    return {"kind": kind, "model": str(model or "?")[:80],
             "context": context if type(context) is int else None,
             "loaded": loaded(health), "images": health.get("images") is True}
 
 
 def loaded(health: dict | None) -> bool:
     return bool(health and health.get("loaded") is True)
+
+
+def _checked_profile(health, expected, *, starting=False):
+    active = running_profile(health)
+    if health is not None and active is None:
+        if starting:
+            raise ControlError(tr('8080 端口已有其他模型或上下文配置，请先自行停止。'))
+        raise ControlError(tr('8080 端口是其他模型或上下文配置，未停止该服务。'))
+    if expected is not _UNSPECIFIED and active != expected:
+        raise ControlError(tr('当前运行的预设已改变，请刷新状态后再切换。'))
+    return active
 
 
 def sync_config(path: Path, profile=DEFAULT_PROFILE, *, apply=True) -> bool:
@@ -322,10 +344,19 @@ class Controller:
         return find_cli(self.root, self.cli_override)
 
     def status(self) -> dict:
-        free = shutil.disk_usage(self.root).free if self.root.is_dir() else None
+        try:
+            free = shutil.disk_usage(self.root).free if self.root.is_dir() else None
+        except (OSError, ValueError):
+            free = None
         cli = self.cli
-        return {"health": self.health(), "desktop_count": len(self.desktop_processes()), "free_bytes": free,
-                "strata_version": control_version(self.root, cli)}
+        result = {"desktop_count": len(self.desktop_processes()), "free_bytes": free,
+                  "strata_version": control_version(self.root, cli), "cli_available": cli is not None}
+        try:
+            result["health"] = self.health()
+        except ControlError as exc:
+            # A failed probe is distinct from an offline endpoint. Keep independent local readings.
+            result["error"] = str(exc)
+        return result
 
     def plan(self, profile):
         free = shutil.disk_usage(self.root).free / 1024 ** 3
@@ -333,16 +364,20 @@ class Controller:
         self.run_cli([*profile.launch_args(self.root / "models", self.dual), "--plan"])
         return {"message": tr('预检完成。请核对日志中的待下载容量和内存提示。')}
 
-    def run_cli(self, args: list[str], *, timeout=900) -> None:
+    def _cli_command(self, args: list[str]) -> str:
         cli = self.cli
         if cli is None:
             raise ControlError(tr('找不到 Strata：{0}', self.cli_override or self.root / "terminal" / "<版本>" / "bin" / "strata.cmd"))
+        return command_line(cli, args)
+
+    def run_cli(self, args: list[str], *, timeout=900) -> None:
+        command = self._cli_command(args)
         env = os.environ.copy()
         env.update(STRATA_DATA_DIR=str(self.root),
                    STRATA_COMPONENTS_DIR=str(self.root / "components"),
                    STRATA_UPDATE_FEED=str(self.root / "offline-feed"),
                    STRATA_SOURCE="modelscope", PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
-        with subprocess.Popen(command_line(cli, args), cwd=self.root, env=env,
+        with subprocess.Popen(command, cwd=self.root, env=env,
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW) as process:
             def consume():
@@ -351,7 +386,8 @@ class Controller:
                     try:
                         text = line.decode("utf-8")
                     except UnicodeDecodeError:
-                        text = line.decode(locale.getpreferredencoding(False), errors="replace")
+                        # cmd.exe writes in the console code page even in Python UTF-8 mode.
+                        text = line.decode("oem" if os.name == "nt" else locale.getencoding(), errors="replace")
                     if text.strip():
                         self.emit(text.rstrip())
             reader = threading.Thread(target=consume, daemon=True)
@@ -366,26 +402,30 @@ class Controller:
             if code:
                 raise ControlError(tr('Strata 命令退出码为 {0}，请查看运行日志。', code))
 
-    def stop(self, expected=None) -> dict:
-        health = self.health()
-        active = running_profile(health)
-        if health is not None and active is None:
-            raise ControlError(tr('8080 端口是其他模型或上下文配置，未停止该服务。'))
-        if active is not None and expected is not None and active != expected:
-            raise ControlError(tr('当前运行的预设已改变，请刷新状态后再切换。'))
+    def _stop_args(self, active: Profile) -> list[str]:
+        return ["launch", "--stop", "--preset", active.preset_for(self.dual)]
+
+    def stop(self, expected=_UNSPECIFIED) -> dict:
+        active = _checked_profile(self.health(), expected)
         if active is None:
             return {"message": tr('Strata 当前未连接。')}
         self.emit(tr('正在停止 {0} 服务；模型文件会保留。', active.title))
-        self.run_cli(["launch", "--stop", "--preset", active.preset_for(self.dual)])
+        self.run_cli(self._stop_args(active))
         for _ in range(30):
             if self.health() is None:
                 return {"message": tr('模型服务已停止，模型文件保留。')}
             time.sleep(1)
         raise ControlError(tr('停止命令结束，但服务仍在响应。请检查引擎日志。'))
 
-    def start(self, profile=DEFAULT_PROFILE, force=False, restart_service=False) -> dict:
-        launcher = self.agent / "Start-Qwen-Desktop.cmd"
-        config = self.agent / "config" / "opencode" / "opencode.json"
+    def _recheck_start(self, expected, previous):
+        """Long-running steps can invalidate both the selected profile and the reuse decision."""
+        if expected is not _UNSPECIFIED:
+            current = self.health()
+            _checked_profile(current, expected, starting=True)
+            if loaded(current) != loaded(previous):
+                raise ControlError(tr('当前运行的预设已改变，请刷新状态后再切换。'))
+
+    def _validate_desktop(self, launcher: Path, config: Path) -> OpenCodeV2 | None:
         if self.desktop_exe is not None and self.desktop is None:
             raise ControlError(tr("所选 OpenCode Desktop 程序不可用，请在设置中检查路径。"))
         v2 = OpenCodeV2(self.desktop, self.agent, self.url) if self.desktop and self.desktop.v2 else None
@@ -395,43 +435,61 @@ class Controller:
             raise ControlError(tr('找不到现有 OpenCode 启动器或配置，请在设置中检查安装位置。'))
         elif self.desktop_exe is not None and self.desktop.exe != (self.agent / "desktop" / "OpenCode.exe").resolve():
             raise ControlError(tr("OpenCode 1.x 仍需通过 Strata 安装目录中的旧启动器运行。"))
+        return v2
 
+    def _launch_model(self, profile, active, launch_args):
+        if active is not None:
+            self.stop(expected=active)
+        self.emit(tr('正在启动{0} {1} / {2}。首次启动可能需要下载模型。', tr('双卡') if self.dual else tr('单卡'),
+                     profile.title, profile.context_name))
+        self.run_cli(launch_args, timeout=None)
+        deadline = time.monotonic() + 600
+        while True:
+            health = self.health()
+            if loaded(health):
+                if matches(health, profile):
+                    return
+                if active_model_context(health, profile):
+                    raise ControlError(tr('模型已加载，但 Strata 报告的图片输入状态与所选配置不同。请检查启动日志。'))
+                raise ControlError(tr('启动后检测到其他模型或上下文，未更改 OpenCode 配置。请刷新状态并检查 Strata 日志。'))
+            if time.monotonic() > deadline:
+                raise ControlError(tr('10 分钟内模型未报告就绪，请检查 Strata 引擎日志。'))
+            time.sleep(3)
+
+    def start(self, profile=DEFAULT_PROFILE, force=False, restart_service=False, *,
+              expected=_UNSPECIFIED, open_desktop=True) -> dict:
+        launcher = self.agent / "Start-Qwen-Desktop.cmd"
+        config = self.agent / "config" / "opencode" / "opencode.json"
+        v2 = self._validate_desktop(launcher, config) if open_desktop else None
         service = background_service() if v2 else None
         change_service = service is not None and not v2.owns(service)
         if change_service and not restart_service:
             return {"needs_service_restart": True}
 
         health = self.health()
-        active = running_profile(health)
-        if health is not None and active is None:
-            raise ControlError(tr('8080 端口已有其他模型或上下文配置，请先自行停止。'))
-        ready = matches(health, profile) and loaded(health)
-        needs_sync = v2.sync(profile, apply=False) if v2 else sync_config(config, profile, apply=False)
-        if not ready and not matches(health, profile) and (health is not None or profile != DEFAULT_PROFILE):
-            self.plan(profile)
-        if (not ready or needs_sync or change_service) and self.desktop_processes():
+        active = _checked_profile(health, expected, starting=True)
+        ready = active == profile and loaded(health)
+        needs_sync = open_desktop and (v2.sync(profile, apply=False) if v2 else sync_config(config, profile, apply=False))
+        if not ready:
+            launch_args = [*profile.launch_args(self.root / "models", self.dual), "--yes", "--no-tui"]
+            # Even launches that skip the plan need a valid CLI before we close a working desktop.
+            self._cli_command(launch_args)
+            if active != profile and (health is not None or profile != DEFAULT_PROFILE):
+                self.plan(profile)
+                self._recheck_start(expected, health)
+        if open_desktop and (not ready or needs_sync or change_service) and self.desktop_processes():
             result = self.close(force=force)
             if result.get("needs_force"):
                 return result
+            self._recheck_start(expected, health)
         if change_service:
             v2.stop_service(service)
+            self._recheck_start(expected, health)
         if not ready:
-            if health is not None:
-                self.stop(expected=active)
-            self.emit(tr('正在启动{0} {1} / {2}。首次启动可能需要下载模型。', tr('双卡') if self.dual else tr('单卡'),
-                         profile.title, profile.context_name))
-            self.run_cli([*profile.launch_args(self.root / "models", self.dual), "--yes", "--no-tui"], timeout=None)
-            deadline = time.monotonic() + 600
-            while True:
-                health = self.health()
-                if matches(health, profile) and loaded(health):
-                    break
-                if loaded(health) and active_model_context(health, profile):
-                    raise ControlError(tr('模型已加载，但 Strata 报告的图片输入状态与所选配置不同。请检查启动日志。'))
-                if time.monotonic() > deadline:
-                    raise ControlError(tr('10 分钟内模型未报告就绪，请检查 Strata 引擎日志。'))
-                time.sleep(3)
-        else:
+            self._launch_model(profile, active, launch_args)
+        if not open_desktop:
+            return {"message": tr('模型已经就绪，复用当前服务。') if ready else tr('模型已就绪，可通过 {0} 访问。', self.url)}
+        if ready:
             self.emit(tr('模型已经就绪，复用当前服务。'))
         changed = v2.sync(profile) if v2 else sync_config(config, profile)
         self.emit(tr('已同步 OpenCode {0} / {1} 并备份原配置。', profile.quant, profile.context_name) if changed else tr('OpenCode 已使用对应的模型与上下文。'))
@@ -462,8 +520,13 @@ class Controller:
             time.sleep(0.5)
         raise ControlError(tr("模型已就绪，但 OpenCode 未确认模型或图表插件。请检查桌面窗口和后台服务。"))
 
-    def close(self, force: bool = False, stop_after: bool = False) -> dict:
+    def close(self, force: bool = False, stop_after: bool = False, *, expected=_UNSPECIFIED) -> dict:
         targets = self.desktop_processes()
+        if stop_after and targets:
+            # The desktop may take seconds to exit. Check again in stop() before unloading.
+            expected = _checked_profile(self.health(), expected)
+            if expected is not None:
+                self._cli_command(self._stop_args(expected))
         if targets:
             if force:
                 self.emit(tr('按确认结束此安装目录的 OpenCode 进程。'))
@@ -496,5 +559,5 @@ class Controller:
                     raise ControlError(tr('OpenCode 仍有进程，请检查托盘或任务管理器。'))
                 return {"needs_force": True, "stop_after": stop_after}
         if stop_after:
-            return self.stop()
+            return self.stop(expected=expected)
         return {"message": tr('OpenCode 已关闭。')}

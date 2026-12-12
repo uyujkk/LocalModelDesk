@@ -3,27 +3,91 @@ from pathlib import Path
 import json
 import time
 
-from PySide6.QtCore import QThread, QRect
+from PySide6.QtCore import QThread, QRect, QSize, Qt
+from PySide6.QtWidgets import QLabel, QScrollArea
 
-from app import HOME, LIBRARY, LOGS, MONITOR, SETTINGS, Window, Task
+from app import HOME, LIBRARY, LOGS, MONITOR, SETTINGS, VERSION, Window, Task
 from controller import MODEL, CONTEXT
+
+
+def check_workbench(app, window):
+    """The footer must be visible without scrolling at both ends of the page."""
+    app.processEvents()
+    scroll = window.stack.widget(HOME).findChild(QScrollArea)
+    app.processEvents()  # A sidebar change queues a second resize of the scroll content.
+    assert scroll.horizontalScrollBar().maximum() == 0, (scroll.width(), scroll.widget().minimumSizeHint())
+    bar = scroll.verticalScrollBar()
+    for value in (bar.maximum(), 0):
+        bar.setValue(value)
+        app.processEvents()
+        for item in (window.start_button, window.plan_button):
+            bounds = QRect(item.mapTo(window, item.rect().topLeft()), item.size())
+            assert window.rect().contains(bounds) and item.visibleRegion().boundingRect().contains(item.rect()), (
+                item.text(), bounds, item.visibleRegion().boundingRect())
+            assert item.width() >= item.minimumSizeHint().width(), (item.text(), item.width(), item.minimumSizeHint())
+    for tile in window.quant.widgets:
+        for meta in tile.findChildren(QLabel, "tileMeta"):
+            assert meta.height() >= meta.heightForWidth(meta.width()), meta.text()
+
+
+def check_snap_sizes(app, window, output, lang, monitor_model):
+    from ui.widgets import CommandPalette
+    assert window.windowFlags() & Qt.WindowType.WindowMaximizeButtonHint
+    assert not window.windowFlags() & Qt.WindowType.FramelessWindowHint
+    window.monitor.received(monitor_model)
+    window.set_rail_compact(False, manual=True)
+    selected = window.selected_profile()
+    for width, height in [(960, 500), (850, 750), (640, 640), (570, 680), (425, 720), (410, 300)]:
+        window.resize(width, height)
+        window.navigate(HOME)
+        check_workbench(app, window)
+        assert window.size() == QSize(width, height)
+        assert window.selected_profile() == selected and window.nav[-1].geometry().bottom() < height
+        if width == 640:
+            window.grab().save(str(output / f"LocalModelDesk-snap-{lang}.png"))
+        for index in (LIBRARY, MONITOR, window.power_page_index, LOGS, SETTINGS):
+            window.navigate(index)
+            app.processEvents()
+            app.processEvents()
+            page = window.stack.currentWidget()
+            scroll = page if isinstance(page, QScrollArea) else page.findChild(QScrollArea)
+            assert page.width() + window.sidebar.width() <= width and page.height() <= height
+            assert scroll.horizontalScrollBar().maximum() == 0, (lang, width, index, scroll.widget().minimumSizeHint())
+            if index == MONITOR and width == 425:
+                frame = "".join(part.text for row in window.monitor.canvas.lines for part in row)
+                assert all(value in frame for value in ("89%", "802.7", "RTX 3080", "Recent requests"))
+                window.grab().save(str(output / f"LocalModelDesk-snap-monitor-{lang}.png"))
+    palette = CommandPalette(window, window.palette_commands(), "test")
+    palette.setStyleSheet(window.styleSheet())
+    palette.adjustSize()
+    assert palette.width() <= window.width() and palette.height() <= window.height()
+    palette.deleteLater()
+    window.resize(1240, 840)
+    window.navigate(HOME)
+    check_workbench(app, window)
+    assert not window.rail_compact and window.selected_profile() == selected
 
 
 def run(app, output: Path) -> int:
     output.mkdir(parents=True, exist_ok=True)
     window = Window(output / "settings-fixture", test=True)
+    window.gpu_count = 2
     window.theme.setCurrentIndex(window.theme.findData("light"))
     window.show()
+    assert window.rail_version.text() == f"v{VERSION}" and app.applicationVersion() == VERSION
     app.processEvents()
     window.grab().save(str(output / "QwenDesk-light.png"))
-    assert "未连接" in window.model_badge.text()
+    assert "未连接" in window.status_pill.text()
     window.set_busy(True)
     assert not window.root.isEnabled() and not window.start_button.isEnabled()
+    assert not window.open_desktop.isEnabled() and not any(b.isEnabled() for b in window.library_buttons)
+    assert not any(terms.startswith(("model ", "context ", "start ", "unload ", "close ", "plan "))
+                   for _, terms, _ in window.palette_commands())
     window.set_busy(False)
     assert window.root.isEnabled()
     health = {"service": "strata", "model": MODEL, "max_context": CONTEXT, "loaded": True}
     window.render_status({"health": health, "desktop_count": 1})
-    assert "已就绪" in window.model_badge.text()
+    assert "已就绪" in window.status_pill.text()
     assert "运行中" in window.desktop_status.text()
     window.quant.setCurrentText("IQ3_XXS")
     assert window.selected_profile().context == 65536
@@ -58,10 +122,24 @@ def run(app, output: Path) -> int:
     window.context_pick.setCurrentData(131072)
     window.render_status({"health": {"service": "strata", "model": "qwen4-35b-a3b-balanced",
         "max_context": 131072, "loaded": True}, "desktop_count": 1, "strata_version": "0.2.29", "free_bytes": 512 * 1024 ** 3})
-    assert "Qwen4-35B-A3B Balanced / 128K" in window.active_model.text() and "已就绪" in window.model_badge.text()
+    assert "Qwen4-35B-A3B Balanced / 128K" in window.active_model.text() and "已就绪" in window.status_pill.text()
     assert "复用" in window.model_hint.text() and "0.2.29" in window.engine_tile.value.text()
-    app.processEvents()
+    assert window.start_button.text() == "同步 OpenCode"
+    check_workbench(app, window)
     window.grab().save(str(output / "LocalModelDesk-qwen4-dark.png"))
+    window.resize(980, 720)
+    check_workbench(app, window)
+    window.grab().save(str(output / "LocalModelDesk-qwen4-small.png"))
+    window.resize(1240, 840)
+    window.context_pick.widgets[window.context_pick.currentIndex()].click()
+    assert window.context_pick.widgets[window.context_pick.currentIndex()].isChecked()
+    window.context_pick.setCurrentData(8192)
+    assert "512" in window.budget_legend.text() and "6,656" in window.threshold_value.text()
+    window.match_button.click()
+    assert window.selected_profile().context == 131072 and "复用" in window.model_hint.text()
+    window.open_desktop.click()
+    assert not window.start_button.isEnabled() and window.start_button.text() == "模型已就绪"
+    window.open_desktop.click()
     from ui.widgets import CommandPalette
     palette = CommandPalette(window, window.palette_commands(), "test")
     palette.search.setText("context 1M")
@@ -78,7 +156,8 @@ def run(app, output: Path) -> int:
     window.context_pick.setCurrentData(131072)
     window.render_status({"health": {"service": "strata", "model": "mystery-70b", "max_context": 32768,
         "loaded": True}, "desktop_count": 0})
-    assert "目录外" in window.model_badge.text() and "mystery-70b" in window.active_model.text()
+    assert "目录外" in window.status_pill.text() and "mystery-70b" in window.active_model.text()
+    assert not any(item.isEnabled() for item in (window.start_button, window.all_button, window.unload_button))
     window.navigate(LIBRARY)
     app.processEvents()
     window.grab().save(str(output / "LocalModelDesk-library-dark.png"))
@@ -89,7 +168,8 @@ def run(app, output: Path) -> int:
     window.images_pick.setChecked(True)
     window.theme.setCurrentIndex(window.theme.findData("light"))
     window.resize(980, 720)
-    app.processEvents()
+    check_workbench(app, window)
+    assert "目录外" in window.model_hint.text()
     window.grab().save(str(output / "QwenDesk-small.png"))
     for item in [window.start_button, window.close_button, window.unload_button, window.all_button]:
         assert item.width() >= item.fontMetrics().horizontalAdvance(item.text()) + 16 and item.height() >= 38
@@ -128,7 +208,6 @@ def run(app, output: Path) -> int:
     app.processEvents()
     window.grab().save(str(output / "QwenDesk-embedded-compact.png"))
     assert "GPU temp" in frame_text()
-    from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
     QTest.keyClick(canvas, Qt.Key.Key_Space)
     assert window.monitor.paused
@@ -191,6 +270,12 @@ def run(app, output: Path) -> int:
         ]
     assert not parse_gpus(f"0, RTX 3080, {second}, [N/A], [N/A], [N/A], [N/A], [N/A]")[0].adjustable
 
+    window.theme.setCurrentData("dark")
+    window.family_pick.setCurrentData("qwen4-35b-a3b")
+    window.render_status({"health": {"service": "strata", "model": window.selected_profile().model,
+        "max_context": 131072, "loaded": True, "images": True}, "desktop_count": 0,
+        "strata_version": "0.2.29", "free_bytes": 512 * 1024 ** 3})
+    check_snap_sizes(app, window, output, "zh", monitor_model)
     english_state = output / "settings-english"
     english_state.mkdir(exist_ok=True)
     (english_state / "settings.json").write_text(json.dumps({"language": "en"}), encoding="utf-8")
@@ -198,6 +283,25 @@ def run(app, output: Path) -> int:
     english.show()
     assert english.windowTitle() == "Local Model Desk"
     assert english.start_button.text() == "Start model and open OpenCode"
+    english.gpu_count = 2
+    english.family_pick.setCurrentData("qwen4-35b-a3b")
+    english.images_pick.setChecked(True)
+    english.theme.setCurrentData("dark")
+    english.render_status({"health": {"service": "strata", "model": english.selected_profile().model,
+        "max_context": 131072, "loaded": True, "images": True}, "desktop_count": 0,
+        "strata_version": "0.2.29", "free_bytes": 512 * 1024 ** 3})
+    assert english.start_button.text() == "Open OpenCode"
+    check_workbench(app, english)
+    english.grab().save(str(output / "LocalModelDesk-home-en.png"))
+    english.quant.setCurrentText("UD-Q4_K_XL")
+    english.resize(980, 720)
+    check_workbench(app, english)
+    english.grab().save(str(output / "LocalModelDesk-small-en.png"))
+    english.set_rail_compact(False, manual=True)
+    check_workbench(app, english)
+    english.set_rail_compact(True, manual=True)
+    english.settings.pop("rail_compact")
+    english.resize(1240, 840)
     english.navigate(english.power_page_index)
     english.render_power(initial)
     assert english.power_status.text() == "NVIDIA GPUs detected: 2"
@@ -213,11 +317,14 @@ def run(app, output: Path) -> int:
     english.navigate(SETTINGS)
     app.processEvents()
     english.grab().save(str(output / "LocalModelDesk-settings-en.png"))
+    check_snap_sizes(app, english, output, "en", monitor_model)
     english.close()
     window.pool.waitForDone(5000)
     window.close()
     app.processEvents()
     (output / "checks.json").write_text(json.dumps({"ui_load": True, "light_dark": True,
-        "small_layout": True, "busy_controls": True, "status_render": True,
-        "background_callback_on_ui_thread": True, "gpu_power": True, "english_ui": True}, indent=2), encoding="utf-8")
+        "small_layout": True, "busy_controls": True, "status_render": True, "sticky_footer": True,
+        "profile_restore": True, "context_budget": True, "model_only": True, "read_only_service": True,
+        "background_callback_on_ui_thread": True, "gpu_power": True, "english_ui": True,
+        "snap_sizes": True, "narrow_monitor": True, "version": VERSION}, indent=2), encoding="utf-8")
     return 0

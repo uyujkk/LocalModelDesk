@@ -5,7 +5,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from controller import Controller, ControlError, CONTEXT, CONTEXTS, MODEL, QUANTS, Profile, command_line, loaded, matches, sync_config
+from controller import (Controller, ControlError, CONTEXT, CONTEXTS, DEFAULT_PROFILE, MODEL, QUANTS, Profile,
+                        command_line, loaded, matches, sync_config)
 
 
 class ControllerTests(unittest.TestCase):
@@ -14,6 +15,9 @@ class ControllerTests(unittest.TestCase):
         workspace.mkdir(exist_ok=True)
         self.temp = tempfile.TemporaryDirectory(dir=workspace)
         self.root = Path(self.temp.name)
+        cli = self.root / "terminal" / "0.1.57" / "bin" / "strata.cmd"
+        cli.parent.mkdir(parents=True)
+        cli.touch()
         self.agent = self.root / "agent"
         self.config = self.agent / "config" / "opencode" / "opencode.json"
         self.config.parent.mkdir(parents=True)
@@ -68,6 +72,67 @@ class ControllerTests(unittest.TestCase):
             result = c.start()
             cli.assert_not_called()
             self.assertIn("已在运行", result["message"])
+
+    def test_model_only_starts_without_opencode_or_agent_directory(self):
+        root = self.root / "strata-only"
+        root.mkdir()
+        cli = self.root / "terminal" / "0.1.57" / "bin" / "strata.cmd"
+        c = Controller(root, desktop_exe=root / "missing.exe", cli=cli)
+        with patch.object(c, "health", side_effect=[None, self.health]), patch.object(c, "run_cli") as run, \
+                patch("controller.subprocess.Popen") as desktop:
+            result = c.start(open_desktop=False, expected=None)
+            run.assert_called_once()
+            self.assertIn("--yes", run.call_args.args[0])
+            self.assertIn(c.url, result["message"])
+            desktop.assert_not_called()
+        self.assertFalse(c.agent.exists())
+
+    def test_model_only_reuses_service_without_cli_or_opencode_backend(self):
+        with patch("controller.find_desktop") as find:
+            find.return_value.v2 = True
+            c = Controller(self.root, cli=self.root / "missing.cmd")
+        with patch.object(c, "health", return_value=self.health), patch.object(c, "run_cli") as run, \
+                patch("controller.OpenCodeV2") as adapter, patch("controller.background_service") as backend, \
+                patch.object(c, "desktop_processes") as processes:
+            result = c.start(open_desktop=False, expected=DEFAULT_PROFILE)
+            self.assertIn("复用", result["message"])
+            run.assert_not_called()
+            adapter.assert_not_called()
+            backend.assert_not_called()
+            processes.assert_not_called()
+
+    def test_model_only_reloads_or_switches_without_touching_running_desktop(self):
+        with patch("controller.find_desktop", return_value=None):
+            c = Controller(self.root)
+        before = self.config.read_bytes()
+        unloaded = dict(self.health, loaded=False)
+        other = Profile("IQ3_XXS", CONTEXT)
+        for target, states in ((DEFAULT_PROFILE, [unloaded, unloaded, None, self.health]),
+                               (other, [self.health, self.health, self.health, None, dict(self.health, model=other.model)])):
+            with self.subTest(target=target), patch.object(c, "health", side_effect=states), \
+                    patch.object(c, "run_cli") as run, patch.object(c, "desktop_processes", return_value=[object()]) as processes, \
+                    patch.object(c, "close") as close, patch("controller.sync_config") as sync:
+                c.start(target, open_desktop=False, expected=DEFAULT_PROFILE)
+                commands = [call.args[0] for call in run.call_args_list]
+                if target == other:
+                    self.assertIn("--plan", commands.pop(0))
+                stop, launch = commands
+                self.assertIn("--stop", stop)
+                self.assertIn(target.preset, launch)
+                processes.assert_not_called()
+                close.assert_not_called()
+                sync.assert_not_called()
+        self.assertEqual(self.config.read_bytes(), before)
+
+    def test_model_only_rejects_conflicts_and_unexpected_ready_model(self):
+        c = Controller(self.root, desktop_exe=self.root / "missing.exe")
+        other = dict(self.health, model="foreign")
+        for states, count in (([other], 0), ([self.health], 0), ([None, other], 1)):
+            with self.subTest(states=states), patch.object(c, "health", side_effect=states), \
+                    patch.object(c, "run_cli") as run:
+                with self.assertRaisesRegex(ControlError, "其他模型|预设已改变"):
+                    c.start(open_desktop=False, expected=None)
+                self.assertEqual(run.call_count, count)
 
     def test_unloaded_service_is_stopped_before_start(self):
         c = Controller(self.root)

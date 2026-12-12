@@ -4,7 +4,7 @@
 
 Local Model Desk 是 Windows 上的本地模型启动器。它管理 Strata 上的 Qwen4-35B-A3B、Qwen3.8-Flash-Next 以及模型目录中自行添加的任意模型，支持单卡和双卡，打开 OpenCode，并同步模型、上下文和图片输入能力。模型监控与 NVIDIA 功耗设置都在应用内完成。
 
-![工作台显示 Qwen4-35B-A3B Balanced 与 128K 上下文](workbench.png)
+![工作台显示 Qwen4-35B-A3B Balanced 与 128K 上下文](workbench.zh-CN.png)
 
 *截图中的模型服务状态为模拟数据。*
 
@@ -17,7 +17,24 @@ Local Model Desk 是 Windows 上的本地模型启动器。它管理 Strata 上�
 3. 进入 **设置 → Strata 部署**，选择已有部署根目录并保存。启动器自动使用 `terminal/<版本>/bin/strata.cmd` 中最新的版本，也可以手动指定；它会交给 `strata update` 安装在 `components/control/` 下的新版 Control 运行，设置页和工作台显示当前生效的 Control 版本。OpenCode Desktop 程序留空时自动查找已有安装。找不到或选错时，在同一页选择实际的 `OpenCode.exe`。
 4. 在 **工作台** 选择模型、版本和上下文，点 **下载预检**。双卡时 0 号为主卡、1 号为辅助卡，可在 **设置 → 显卡模式** 切换自动 / 双卡 / 单卡。确认磁盘空间和待下载量后，点 **启动模型并打开 OpenCode**。
 
-完整便携包包含启动器、依赖、启动器源码和说明。Strata、OpenCode、NVIDIA 驱动和模型权重由各自的安装来源提供。初次部署请先安装 [Strata Terminal](https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md) 和 [OpenCode](https://opencode.ai/docs/)。目前启动器对接下面的便携部署结构。
+### v1.1.0 工作台
+
+工作台底栏固定显示所选版本、上下文、日志入口、下载预检和启动按钮。**模型大小**来自目录，实际还需下载多少请看**下载预检**。
+
+- **联动 OpenCode** 默认开启。关闭后可点**仅启动模型**，无需安装 OpenCode。此时启动或切换模型不会打开、关闭或修改 OpenCode。切换模型仍会中断当前生成任务。启动器会记住这个开关。
+- 已加载的模型与所选配置一致时，可以直接打开或同步 OpenCode。点**使用当前配置**可以恢复正在运行的版本、上下文和图片设置，不会重启服务。
+- 如果状态检查失败或服务配置不在目录内，启动器会禁用切换和卸载。请查看日志并刷新。如果确认期间服务发生变化，请核实新状态后再操作。
+- 编辑路径后点**保存部署设置**才会生效。切换模型或主题不会保存尚未确认的路径。自动模式未识别显卡时，启动器不传双卡角色，可在设置中手动选择显卡模式。
+
+### Windows 11 分屏
+
+按 **Win + Z**，或者把鼠标移到最大化按钮上，选择 [Windows 贴靠布局](https://learn.microsoft.com/zh-cn/windows/apps/desktop/modernize/ui/apply-snap-layout-menu)。最小窗口内容区域为 410 × 300 逻辑像素。窗口缩窄时侧栏会自动收起，启动按钮保留在底部，监控页改为纵向显示。拉宽后会恢复原来的侧栏偏好和完整监控布局。
+
+[查看 640 像素宽的工作台截图，服务读数为模拟数据](snap-zh.png)
+
+### 部署目录
+
+完整便携包包含启动器、依赖、启动器源码和说明。Strata、OpenCode、NVIDIA 驱动和模型权重由各自的安装来源提供。初次部署请先安装 [Strata Terminal](https://github.com/Niko1221/Strata/blob/main/docs/INSTALL.md)，需要联动时再安装 [OpenCode](https://opencode.ai/docs/)。目前启动器对接下面的便携部署结构。
 
 ```text
 <部署根目录>/
@@ -56,7 +73,7 @@ OpenCode Desktop 2.2.6 及以上由 Local Model Desk 直接打开，并使用 `a
 ### 校验下载
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath '.\LocalModelDesk-v1.0.0-win-x64.zip'
+Get-FileHash -Algorithm SHA256 -LiteralPath '.\LocalModelDesk-v1.1.0-win-x64.zip'
 ```
 
 将输出的哈希与同名的 `.sha256` 文件比对。
@@ -65,7 +82,7 @@ Get-FileHash -Algorithm SHA256 -LiteralPath '.\LocalModelDesk-v1.0.0-win-x64.zip
 
 - 支持双卡 Qwen3.8-Flash-Next **IQ2_XS**、**IQ3_XXS**，可选 **32K、64K、128K、256K**。启动参数用 GPU 0 作主卡、GPU 1 作辅助卡。
 - **下载预检**列出配置、尚需下载的文件和内存提示。**切换模型**可能重新加载 Strata 并重开 OpenCode，请先保存进行中的工作。**卸载模型**停止服务并释放资源，模型文件留在磁盘。
-- Strata 就绪后，启动器备份并更新对应的 `opencode.json`。OpenCode 的输出上限包含模型推理所用的输出 token。
+- 启用联动后，启动器会在 Strata 就绪后按需备份并更新对应的 `opencode.json`。OpenCode 的输出上限包含模型推理所用的输出 token。
 
 | Strata 上下文 | OpenCode 输入预算 | 单次输出上限 | 默认压缩预留 | 默认压缩触发点 |
 |---|---:|---:|---:|---:|

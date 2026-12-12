@@ -13,6 +13,7 @@ from rich.text import Text
 from i18n import tr
 from strata_overview import overview
 from telemetry import fetch, normalize, number, obj, rows
+from ui import polling
 from ui.widgets import GradientLabel, label
 
 
@@ -244,10 +245,8 @@ class MonitorPage(QWidget):
         scroll.setWidget(self.canvas)
         layout.addWidget(scroll, 1)
         self.timer = QTimer(self)
-        self.timer.setInterval(500)
+        self.poll_ms = polling.FOREGROUND.monitor
         self.timer.timeout.connect(self.refresh)
-        if not test:
-            self.timer.start()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -270,16 +269,26 @@ class MonitorPage(QWidget):
                 return True
         return super().eventFilter(watched, event)
 
+    def sync_polling(self, interval):
+        self.poll_ms = interval
+        enabled = not self.test and not self.paused and self.isVisible()
+        if polling.schedule(self.timer, interval if enabled else 0):
+            self.refresh()
+
     def showEvent(self, event):
         super().showEvent(event)
-        self.refresh()
+        self.sync_polling(self.poll_ms)
+
+    def hideEvent(self, event):
+        self.timer.stop()
+        super().hideEvent(event)
 
     def toggle_pause(self):
         self.paused = not self.paused
+        self.sync_polling(self.poll_ms)
         self.canvas.frozen = self.paused
         self.pause.setText(tr('继续刷新') if self.paused else tr('暂停刷新'))
         self.canvas.refresh_layout()
-        self.refresh()
 
     def resume_and_refresh(self):
         if self.paused:
@@ -288,7 +297,7 @@ class MonitorPage(QWidget):
             self.refresh()
 
     def refresh(self):
-        if self.test or self.paused or self.pending or not self.isVisible():
+        if self.test or self.paused or self.pending or not self.poll_ms or not self.isVisible():
             return
         self.pending = True
         self.submit(lambda _: overview_model(*fetch(raw_snapshot=True)), self.received, self.failed)

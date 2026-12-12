@@ -17,7 +17,13 @@ Local Model Desk 是 Windows 上的本地模型启动器。它管理 Strata 上�
 3. 进入 **设置 → Strata 部署**，选择已有部署根目录并保存。启动器自动使用 `terminal/<版本>/bin/strata.cmd` 中最新的版本，也可以手动指定；它会交给 `strata update` 安装在 `components/control/` 下的新版 Control 运行，设置页和工作台显示当前生效的 Control 版本。OpenCode Desktop 程序留空时自动查找已有安装。找不到或选错时，在同一页选择实际的 `OpenCode.exe`。
 4. 在 **工作台** 选择模型、版本和上下文，点 **下载预检**。双卡时 0 号为主卡、1 号为辅助卡，可在 **设置 → 显卡模式** 切换自动 / 双卡 / 单卡。确认磁盘空间和待下载量后，点 **启动模型并打开 OpenCode**。
 
-### v1.1.0 工作台
+### v1.2.0 的变化
+
+启动时先显示工作台，首次打开模型库、监控或显卡功耗页时再加载相应组件。前台每 8 秒检查一次服务，切换到其他窗口后每 30 秒检查一次。监控页可见时，刷新间隔相应地从 0.5 秒调整到 2 秒。
+
+最小化后暂停定时检查，恢复窗口时立即检查服务。手动暂停的监控页会保持暂停。最小化不会中断模型推理或正在执行的启动任务。
+
+### 工作台
 
 工作台底栏固定显示所选版本、上下文、日志入口、下载预检和启动按钮。**模型大小**来自目录，实际还需下载多少请看**下载预检**。
 
@@ -73,7 +79,7 @@ OpenCode Desktop 2.2.6 及以上由 Local Model Desk 直接打开，并使用 `a
 ### 校验下载
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath '.\LocalModelDesk-v1.1.0-win-x64.zip'
+Get-FileHash -Algorithm SHA256 -LiteralPath '.\LocalModelDesk-v1.2.0-win-x64.zip'
 ```
 
 将输出的哈希与同名的 `.sha256` 文件比对。

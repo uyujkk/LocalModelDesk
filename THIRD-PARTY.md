@@ -10,7 +10,9 @@ Local Model Desk 应用源码采用 MIT 许可证。Windows 便携包还包含�
 | Qt, PySide6 Essentials and Shiboken6 | 6.12.0, unmodified binaries from the official Python wheels | LGPL-3.0 with the included GPL-3.0 and LGPL-3.0 texts. The Qt source archives contain the individual module and bundled component notices. |
 | CPython Windows runtime | 3.12.15 | Python Software Foundation license and bundled runtime notices |
 | PyInstaller bootloader | 6.22.3 | GPL with PyInstaller's bootloader exception |
-| psutil, Rich, Pygments, markdown-it-py and mdurl | Versions recorded with their included license files | See their included notices |
+| psutil and Rich | Versions recorded with their included license files | See their included notices |
+
+Pygments, markdown-it-py and mdurl are build environment dependencies of Rich. The frozen application omits their code. Their notices are included for source users.
 
 For equivalent access to the Qt and PySide source used in the Windows package, download `LocalModelDesk-Qt-6.12.0-corresponding-source.zip` from the [v0.9.1 Release](https://github.com/uyujkk/LocalModelDesk/releases/tag/v0.9.1). It contains the official PySide/Shiboken, Qt Base, Qt SVG, Qt Image Formats and Qt Translations source archives. The Windows package keeps the Qt libraries and Python extension modules as separate files under `_internal`. You can replace them with ABI-compatible builds, or build the application from this repository against your own compatible Qt/PySide runtime. The application's license does not restrict reverse engineering for debugging modifications to those LGPL components.
 

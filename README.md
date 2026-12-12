@@ -18,7 +18,13 @@ The interface is dark-first: glass panels over an aurora backdrop, a context rin
 4. On **Home**, pick a model, a build and a context. **Check download** previews downloads and resource guidance. **Start model and open OpenCode** starts the local service and backs up the OpenCode configuration before updating it. With two NVIDIA GPUs, GPU 0 is the main card and GPU 1 the helper; **Settings → GPU mode** switches between Auto, Dual GPU and Single GPU.
 5. To upgrade, close the old launcher and extract the new ZIP into a separate folder. Local Model Desk keeps its preferences in `%LOCALAPPDATA%\QwenDesk\Python\settings.json`. Save the interface language in **Settings** and reopen the app to apply it.
 
-### Workbench controls in v1.1.0
+### Changes in v1.2.0
+
+The workbench opens first. The catalog, monitor and GPU controls load when you visit them. The launcher checks service status every 8 seconds in the foreground and every 30 seconds while another window is active. The visible monitor updates every 0.5 or 2 seconds respectively.
+
+Minimizing the launcher suspends periodic reads. Restoring it requests fresh status and preserves a manually paused monitor. A running model or launch operation continues while the window is minimized.
+
+### Workbench controls
 
 The bottom bar keeps the selected build, context, logs, download check and launch action visible as you scroll. **Model size** comes from the catalog. **Check download** shows the remaining download.
 

@@ -4,31 +4,25 @@ from __future__ import annotations
 from i18n import tr
 from opencode_desktop import OpenCodeV2, background_service, find_desktop
 
-import ctypes
-from copy import deepcopy
 from dataclasses import dataclass
-import json
-import locale
-import os
 from pathlib import Path
 import shutil
 import subprocess
-import threading
 import time
-import urllib.error
-import urllib.request
-from datetime import datetime
 from typing import Callable
 
 import psutil
 
 from catalog import Family, catalog, context_name
+from services import ControlError, strata_health
+from services.opencode_config import sync_legacy
+from services.opencode_process import matching_processes, request_close
+from services.strata_cli import DUAL_GPU_ROLES, command_line, control_version, find_cli, run_command, strata_version
 
 LEGACY_FAMILY = "qwen3.8-flash-next"
 MODEL = "qwen3.8-flash-next-iq2_xs"
 PRESET = "qwen-dual12g-256k"
 CONTEXT = 262144
-DUAL_GPU_ROLES = "0=main,1=helper"
 DUAL_TAG = "dual12g"
 SINGLE_TAG = "single"
 
@@ -112,47 +106,6 @@ DEFAULT_PROFILE = Profile("IQ2_XS", CONTEXT)
 _UNSPECIFIED = object()
 
 
-def strata_version(path: Path) -> tuple[int, ...]:
-    try:
-        return tuple(int(part) for part in path.name.split("."))
-    except ValueError:
-        return ()
-
-
-def control_version(root: Path, cli: Path | None) -> str | None:
-    """The Strata Control that actually runs: `strata update` installs it under components/control and the
-    terminal's strata.py hands over to it, so its active.json wins over the terminal folder name."""
-    try:
-        active = json.loads((Path(root) / "components" / "control" / "active.json").read_text(encoding="utf-8"))
-        version = active.get("version") if isinstance(active, dict) else None
-        if isinstance(version, str) and strata_version(Path(version)):
-            return version
-    except (OSError, ValueError):
-        pass
-    return cli.parent.parent.name if cli else None
-
-
-def find_cli(root: Path, override: Path | None = None) -> Path | None:
-    """The configured strata.cmd, else the newest terminal/<version>/bin/strata.cmd in the deployment."""
-    try:
-        if override is not None:
-            return override if override.is_file() else None
-        terminal = Path(root) / "terminal"
-        versions = sorted((item for item in terminal.iterdir() if item.is_dir() and strata_version(item)),
-                          key=strata_version, reverse=True)
-        for folder in versions:
-            cli = folder / "bin" / "strata.cmd"
-            if cli.is_file():
-                return cli
-    except (OSError, ValueError):
-        return None
-    return None
-
-
-class ControlError(RuntimeError):
-    pass
-
-
 def active_model_context(health: dict | None, profile: Profile) -> bool:
     return bool(health and health.get("service") == "strata"
                 and health.get("model") == profile.model
@@ -212,78 +165,7 @@ def _checked_profile(health, expected, *, starting=False):
 
 
 def sync_config(path: Path, profile=DEFAULT_PROFILE, *, apply=True) -> bool:
-    """Update the selected model, limits, and image capability; preserve unrelated config and permissions."""
-    original = path.read_text(encoding="utf-8-sig")
-    config = json.loads(original)
-    try:
-        models = config["provider"]["strata"]["models"]
-        template = models.get(profile.model) or models.get(MODEL) or next(
-            (value for value in models.values() if isinstance(value, dict)), None)
-        if not isinstance(template, dict):
-            raise KeyError(profile.model)
-    except (KeyError, TypeError) as exc:
-        raise ControlError(tr('OpenCode 没有配置任何 Strata 模型，请检查安装位置。')) from exc
-    before = json.dumps(config, sort_keys=True, ensure_ascii=False)
-    selected = f"strata/{profile.model}"
-    previous_id = str(config.get("model", "")).removeprefix("strata/")
-    previous_context = models.get(previous_id, {}).get("limit", {}).get("context")
-    profile_changed = config.get("model") != selected or previous_context != profile.context
-    if profile.model not in models:
-        models[profile.model] = deepcopy(template)
-        models[profile.model]["name"] = f"{profile.title} via Strata"
-    model = models[profile.model]
-    model.setdefault("limit", {}).update(context=profile.context, input=profile.input, output=profile.output)
-    modalities = model.get("modalities", {})
-    inputs = modalities.get("input", ["text"])
-    if profile.images:
-        model.setdefault("modalities", {}).update(input=list(dict.fromkeys([*inputs, "text", "image"])))
-        model["modalities"].setdefault("output", ["text"])
-        model["attachment"] = True
-    elif "image" in inputs:
-        remaining = [value for value in inputs if value != "image"]
-        modalities["input"] = list(dict.fromkeys([*remaining, "text"]))
-        if not any(value != "text" for value in remaining):
-            model["attachment"] = False
-    config.update(model=selected, small_model=selected)
-    compaction = config.setdefault("compaction", {})
-    compaction.pop("buffer", None)
-    compaction.setdefault("auto", True)
-    reserved = compaction.get("reserved")
-    if profile_changed or type(reserved) is not int or not 0 <= reserved < profile.input:
-        compaction["reserved"] = profile.reserved
-    if json.dumps(config, sort_keys=True, ensure_ascii=False) == before:
-        return False
-    if not apply:
-        return True
-    backup = path.with_name(path.name + ".qwendesk-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f") + ".bak")
-    backup.write_text(original, encoding="utf-8")
-    try:
-        path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
-    except OSError:
-        path.write_text(original, encoding="utf-8")
-        raise
-    return True
-
-
-def command_line(script: Path, args: list[str]) -> str:
-    """Fixed CLI args only. No shell-generated code or user-provided command fragments."""
-    path = str(script)
-    if any(c in path for c in '"%\r\n'):
-        raise ControlError(tr('安装路径不能包含双引号、百分号或换行。'))
-    quoted = []
-    for index, arg in enumerate(args):
-        if index and args[index - 1] == "--data-dir":
-            if not Path(arg).is_absolute() or any(c in arg for c in '"%\r\n'):
-                raise ControlError(tr('无效的模型数据目录。'))
-            quoted.append(f'"{arg}"')
-        elif index and args[index - 1] == "--gpu-roles" and arg == DUAL_GPU_ROLES:
-            quoted.append(f'"{arg}"')
-        elif arg and all(c in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.=" for c in arg):
-            quoted.append(arg)
-        else:
-            raise ControlError(tr('无效的内部命令参数。'))
-    comspec = str(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "cmd.exe")
-    return f'"{comspec}" /d /v:off /s /c ""{path}" {" ".join(quoted)}"'
+    return sync_legacy(path, profile, fallback_model=MODEL, apply=apply)
 
 
 class Controller:
@@ -295,7 +177,7 @@ class Controller:
         self.cli_override = cli
         self.emit = emit
         self.url = url.rstrip("/")
-        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self.opener = strata_health.local_opener()
         self.desktop_exe = desktop_exe
         self.desktop = find_desktop(self.agent, desktop_exe)
 
@@ -304,40 +186,13 @@ class Controller:
         return self.root / "agent"
 
     def health(self) -> dict | None:
-        try:
-            with self.opener.open(self.url + "/health", timeout=4) as response:
-                result = json.load(response)
-            if not isinstance(result, dict):
-                raise ControlError(tr('8080 接口返回的不是预期的服务状态。'))
-            return result
-        except urllib.error.HTTPError as exc:
-            raise ControlError(tr('8080 状态接口返回 HTTP {0}，未按离线服务处理。', exc.code)) from exc
-        except urllib.error.URLError as exc:
-            if isinstance(exc.reason, ConnectionRefusedError):
-                return None
-            raise ControlError(tr('Strata 状态暂时不可读：{0}', exc.reason)) from exc
-        except ConnectionRefusedError:
-            return None
-        except (TimeoutError, ConnectionError) as exc:
-            raise ControlError(tr('Strata 状态暂时不可读：{0}', exc)) from exc
-        except (ValueError, UnicodeError) as exc:
-            raise ControlError(tr('8080 接口返回了无法解析的状态，未操作该服务。')) from exc
+        return strata_health.read_health(self.opener, self.url)
 
     def desktop_processes(self) -> list[psutil.Process]:
         if self.desktop_exe is not None and self.desktop is None:
             return []
         exe = self.desktop.exe if self.desktop else self.agent / "desktop" / "OpenCode.exe"
-        expected = os.path.normcase(os.path.abspath(exe))
-        found = []
-        for process in psutil.process_iter(["name", "exe"]):
-            try:
-                if (process.info["name"] or "").casefold() != exe.name.casefold():
-                    continue
-                if os.path.normcase(os.path.abspath(process.info["exe"] or "")) == expected:
-                    found.append(process)
-            except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
-                continue
-        return found
+        return matching_processes(exe)
 
     @property
     def cli(self) -> Path | None:
@@ -371,36 +226,7 @@ class Controller:
         return command_line(cli, args)
 
     def run_cli(self, args: list[str], *, timeout=900) -> None:
-        command = self._cli_command(args)
-        env = os.environ.copy()
-        env.update(STRATA_DATA_DIR=str(self.root),
-                   STRATA_COMPONENTS_DIR=str(self.root / "components"),
-                   STRATA_UPDATE_FEED=str(self.root / "offline-feed"),
-                   STRATA_SOURCE="modelscope", PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
-        with subprocess.Popen(command, cwd=self.root, env=env,
-                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW) as process:
-            def consume():
-                assert process.stdout is not None
-                for line in iter(process.stdout.readline, b""):
-                    try:
-                        text = line.decode("utf-8")
-                    except UnicodeDecodeError:
-                        # cmd.exe writes in the console code page even in Python UTF-8 mode.
-                        text = line.decode("oem" if os.name == "nt" else locale.getencoding(), errors="replace")
-                    if text.strip():
-                        self.emit(text.rstrip())
-            reader = threading.Thread(target=consume, daemon=True)
-            reader.start()
-            try:
-                code = process.wait(timeout=timeout)
-            except subprocess.TimeoutExpired as exc:
-                process.terminate()
-                process.wait(timeout=10)
-                raise ControlError(tr('Strata 命令超过 15 分钟仍未结束。服务可能仍在加载，请检查日志。')) from exc
-            reader.join(timeout=2)
-            if code:
-                raise ControlError(tr('Strata 命令退出码为 {0}，请查看运行日志。', code))
+        run_command(self.root, self._cli_command(args), self.emit, timeout=timeout)
 
     def _stop_args(self, active: Profile) -> list[str]:
         return ["launch", "--stop", "--preset", active.preset_for(self.dual)]
@@ -528,28 +354,7 @@ class Controller:
             if expected is not None:
                 self._cli_command(self._stop_args(expected))
         if targets:
-            if force:
-                self.emit(tr('按确认结束此安装目录的 OpenCode 进程。'))
-                for process in targets:
-                    try:
-                        process.kill()
-                    except psutil.NoSuchProcess:
-                        pass
-            else:
-                pids = {process.pid for process in targets}
-                user32 = ctypes.WinDLL("user32", use_last_error=True)
-                callback_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_ssize_t)
-                user32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
-                user32.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
-                @callback_type
-                def callback(hwnd, _):
-                    pid = ctypes.c_ulong()
-                    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-                    if pid.value in pids:
-                        user32.PostMessageW(hwnd, 0x0010, 0, 0)
-                    return True
-                user32.EnumWindows(callback, 0)
-                self.emit(tr('已请求正常关闭 OpenCode。'))
+            request_close(targets, force=force, emit=self.emit)
             for _ in range(15):
                 if not self.desktop_processes():
                     break

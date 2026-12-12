@@ -571,16 +571,20 @@ class PulseDot(QWidget):
 
     def set_state(self, color: str, live: bool):
         self.color, self.live = QColor(color), live
-        if live and self.isVisible():
-            self.timer.start()
-        elif not live:
-            self.timer.stop()
+        self.sync_animation()
         self.update()
 
+    def sync_animation(self):
+        window = self.window()
+        if self.live and self.isVisible() and window.isActiveWindow() and not window.isMinimized():
+            if not self.timer.isActive():
+                self.timer.start()
+        else:
+            self.timer.stop()
+
     def showEvent(self, event):
-        if self.live:
-            self.timer.start()
         super().showEvent(event)
+        self.sync_animation()
 
     def hideEvent(self, event):
         self.timer.stop()

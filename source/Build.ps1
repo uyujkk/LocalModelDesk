@@ -32,7 +32,11 @@ try {
     # PyInstaller logs to stderr. Windows PowerShell 5.1 turns redirected native stderr into error
     # records, which 'Stop' would treat as a failure; the exit code below is the real result.
     $ErrorActionPreference = 'Continue'
+    # The embedded overview renders Rich panels, tables and text only.
+    # Omit unused Markdown, syntax highlighting and enhanced exception formatting.
     & $Python -m PyInstaller --clean --noconfirm --onedir --windowed --noupx --name LocalModelDesk `
+    --exclude-module rich.syntax --exclude-module rich.markdown --exclude-module rich.traceback `
+    --exclude-module pygments --exclude-module markdown_it --exclude-module mdurl `
     --icon (Join-Path $PSScriptRoot 'assets\QwenDesk.ico') `
     --manifest $manifest --version-file $versionFile `
     --add-data ((Join-Path $PSScriptRoot 'assets') + ';assets') `

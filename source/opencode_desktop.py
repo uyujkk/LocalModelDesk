@@ -2,10 +2,8 @@
 from __future__ import annotations
 
 import base64
-from copy import deepcopy
 import ctypes
 from dataclasses import dataclass
-from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -14,9 +12,10 @@ import subprocess
 from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
-from uuid import uuid4
 
 from i18n import tr
+from services.json_store import read_object, write_json
+from services.opencode_config import sync_v2
 
 
 MIN_GUI_VERSION = (2, 2, 6)
@@ -119,27 +118,6 @@ def find_desktop(agent: Path, override: Path | None = None) -> Desktop | None:
                 and (path == legacy or candidate.v2)), key=lambda candidate: candidate.version, default=None)
 
 
-def read_object(path: Path) -> dict:
-    value = json.loads(path.read_text(encoding="utf-8-sig"))
-    if not isinstance(value, dict):
-        raise ValueError(f"Expected a JSON object: {path}")
-    return value
-
-
-def atomic_write(path: Path, content: bytes):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
-    try:
-        temporary.write_bytes(content)
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
-def write_json(path: Path, value: dict):
-    atomic_write(path, (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
-
-
 @dataclass(frozen=True)
 class BackgroundService:
     id: str
@@ -198,71 +176,8 @@ class OpenCodeV2:
             raise OpenCodeError(tr("图表插件文件不完整，请重新解压 Local Model Desk。"))
 
     def sync(self, profile, *, apply=True):
-        if self.config.exists():
-            config = read_object(self.config)
-            before = deepcopy(config)
-        else:
-            before = None
-            config = {"share": "disabled", "lsp": False, "formatter": False}
-            legacy = self.agent / "config" / "opencode" / "opencode.json"
-            try:
-                previous = read_object(legacy)
-            except (OSError, ValueError):
-                previous = {}
-            for key in ("permission", "permissions"):
-                if key in previous:
-                    config[key] = previous[key]
-            if "permission" not in config and "permissions" not in config:
-                config["permission"] = {"*": "ask", "read": "allow", "glob": "allow",
-                                        "grep": "allow", "list": "allow", "edit": "allow",
-                                        "external_directory": "ask", "task": "deny",
-                                        "webfetch": "deny", "websearch": "deny"}
-
-        selected = f"strata/{profile.model}"
-        strata = config.setdefault("providers", {}).setdefault("strata", {})
-        strata.setdefault("name", "Strata (local)")
-        strata["package"] = "@opencode/ai/providers/openai-compatible"
-        settings = strata.setdefault("settings", {})
-        settings["baseURL"] = self.url + "/v1"
-        models = strata.setdefault("models", {})
-        model = models.setdefault(profile.model, {})
-        previous_limit = model.get("limit", {}).get("context")
-        model.setdefault("name", f"{profile.title} via Strata")
-        capabilities = model.setdefault("capabilities", {})
-        capabilities.update(tools=True, input=["text", "image"] if profile.images else ["text"])
-        capabilities.setdefault("output", ["text"])
-        model.setdefault("limit", {}).update(context=profile.context, input=profile.input, output=profile.output)
-        changed_profile = config.get("model") != selected or previous_limit != profile.context
-        config.update(model=selected, small_model=selected)
-        config.setdefault("enabled_providers", ["strata"])
-        compaction = config.setdefault("compaction", {})
-        compaction.setdefault("auto", True)
-        if changed_profile or "buffer" not in compaction:
-            compaction["buffer"] = profile.reserved
-        # The V1 field has a different meaning. V2's supported setting is buffer.
-        compaction.pop("reserved", None)
-        plugin_path = str(self.plugin)
-        plugins = config.setdefault("plugins", [])
-        if not any((item.get("package") if isinstance(item, dict) else item) == plugin_path for item in plugins):
-            plugins.append({"package": plugin_path})
-        instructions = config.setdefault("instructions", [])
-        instruction_path = str(self.plugin / "Chart-Instructions.md")
-        if instruction_path not in instructions:
-            instructions.append(instruction_path)
-
-        assets = {file: (CHART_ASSETS / file).read_bytes() for file in CHART_FILES}
-        changed_assets = {file: data for file, data in assets.items()
-                          if not (self.plugin / file).is_file() or (self.plugin / file).read_bytes() != data}
-        changed = before != config or bool(changed_assets)
-        if apply:
-            for file, data in changed_assets.items():
-                atomic_write(self.plugin / file, data)
-            if before != config:
-                if before is not None:
-                    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-                    atomic_write(self.config.with_name(f"opencode.json.qwendesk-{stamp}.bak"), self.config.read_bytes())
-                write_json(self.config, config)
-        return changed
+        return sync_v2(profile, path=self.config, agent=self.agent, plugin=self.plugin, url=self.url,
+                       assets_dir=CHART_ASSETS, files=CHART_FILES, apply=apply)
 
     def environment(self) -> dict:
         env = os.environ.copy()

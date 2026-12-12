@@ -195,6 +195,7 @@ ENGLISH = {
     '无效的内部命令参数。': 'Invalid internal command arguments.',
     '8080 接口返回的不是预期的服务状态。': 'The endpoint on port 8080 returned an unexpected service status.',
     '8080 状态接口返回 HTTP {0}，未按离线服务处理。': 'The status endpoint on port 8080 returned HTTP {0}.',
+    'OpenCode 配置已被其他程序更改，请检查配置后重试。': 'OpenCode configuration changed in another program. Review it and retry.',
     'Strata 状态暂时不可读：{0}': 'Strata status is temporarily unavailable: {0}',
     '8080 接口返回了无法解析的状态，未操作该服务。': 'The endpoint on port 8080 returned an unreadable service status.',
     '磁盘剩余空间 {0} GiB。': 'Free disk space: {0} GiB.',
